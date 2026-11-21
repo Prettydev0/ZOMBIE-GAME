@@ -1,0 +1,10 @@
+{
+  "name": "SURVIVOR'S ADVENTURE",
+  "short_name": "Survivor's Adv",
+  "description": "3D Open-World Zombie Survival Action RPG with Base Building, World Events, and Ten Dungeons.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0e1114",
+  "theme_color": "#0e1114"
+}

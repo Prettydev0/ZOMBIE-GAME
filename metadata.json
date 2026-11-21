@@ -1,0 +1,8 @@
+{
+  "name": "SURVIVOR'S ADVENTURE",
+  "description": "3D open-world zombie survival action RPG with base building, AI survivor allies, online survival shop, and four story dungeons culminating in curing the world.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
