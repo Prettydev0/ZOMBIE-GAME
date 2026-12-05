@@ -54,6 +54,7 @@ class AdMobService {
   private preloadInterstitialInFlight = false;
   private preloadRewardedInFlight = false;
   private preloadRetryTimer: number | null = null;
+  private networkOnline = true;
 
   private activeInterstitialCloseResolver: ((shown: boolean) => void) | null = null;
   private activeRewardEarned = false;
@@ -123,8 +124,31 @@ class AdMobService {
     }, 1000);
   }
 
+  public setNetworkOnline(online: boolean): void {
+    const prev = this.networkOnline;
+    this.networkOnline = online;
+
+    if (!online) {
+      if (this.preloadRetryTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(this.preloadRetryTimer);
+        this.preloadRetryTimer = null;
+      }
+      return;
+    }
+
+    if (!prev || !this.state.initialized) {
+      if (!this.state.isNativeAndroid) return;
+      if (!this.state.initialized) {
+        void this.initialize();
+      } else if (this.state.canRequestAds) {
+        if (!this.state.interstitialReady) void this.preloadInterstitial();
+        if (!this.state.rewardedReady) void this.preloadRewarded();
+      }
+    }
+  }
+
   public async initialize(): Promise<void> {
-    if (!this.state.isNativeAndroid) {
+    if (!this.state.isNativeAndroid || !this.networkOnline) {
       return;
     }
     if (this.initPromise) {
@@ -156,7 +180,8 @@ class AdMobService {
           await this.ensureSdkInitializedAndPreload();
         }
       } catch {
-        // Non-blocking: if UMP or AdMob fails (offline, WebView issue), never block gameplay
+        // Non-blocking: reset initPromise so AdMob + UMP can retry when internet returns
+        this.initPromise = null;
         this.updateState({
           initialized: false,
           interstitialReady: false,
@@ -320,10 +345,10 @@ class AdMobService {
   }
 
   private schedulePreloadRetry(): void {
-    if (this.preloadRetryTimer !== null || typeof window === 'undefined') return;
+    if (!this.networkOnline || this.preloadRetryTimer !== null || typeof window === 'undefined') return;
     this.preloadRetryTimer = window.setTimeout(() => {
       this.preloadRetryTimer = null;
-      if (this.state.canRequestAds && this.state.initialized) {
+      if (this.networkOnline && this.state.canRequestAds && this.state.initialized) {
         if (!this.state.interstitialReady) void this.preloadInterstitial();
         if (!this.state.rewardedReady) void this.preloadRewarded();
       }
@@ -332,6 +357,7 @@ class AdMobService {
 
   public async preloadInterstitial(): Promise<void> {
     if (
+      !this.networkOnline ||
       !this.state.isNativeAndroid ||
       !this.state.initialized ||
       !this.state.canRequestAds ||
@@ -359,6 +385,7 @@ class AdMobService {
 
   public async preloadRewarded(): Promise<void> {
     if (
+      !this.networkOnline ||
       !this.state.isNativeAndroid ||
       !this.state.initialized ||
       !this.state.canRequestAds ||
@@ -393,6 +420,7 @@ class AdMobService {
     _reason: 'game_over_recovery' | 'dungeon_completed',
   ): Promise<boolean> {
     if (
+      !this.networkOnline ||
       !this.state.isNativeAndroid ||
       !this.state.initialized ||
       !this.state.canRequestAds ||
@@ -452,6 +480,7 @@ class AdMobService {
     kind: 'field_revive' | 'supply_drop',
   ): Promise<RewardedAdResult> {
     if (
+      !this.networkOnline ||
       !this.state.isNativeAndroid ||
       !this.state.initialized ||
       !this.state.canRequestAds ||

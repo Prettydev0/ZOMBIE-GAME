@@ -441,6 +441,8 @@ export class GameEngine {
   private invulnTimer = 0;
   private onDungeonClearedExitCb?: (clearedZone: ZoneId) => void;
   private pausedByExternalOverlay = false;
+  private pausedByConnectionLoss = false;
+  private connectionBlocked = false;
   private dashDirX = 0;
   private dashDirZ = 1;
   private comboCount = 0;
@@ -718,6 +720,7 @@ export class GameEngine {
   }
 
   public startNewGame(): void {
+    if (this.connectionBlocked) return;
     audioEngine.unlock();
     audioEngine.playUiClick();
     clearSavedGame();
@@ -786,6 +789,7 @@ export class GameEngine {
   }
 
   public continueGame(): void {
+    if (this.connectionBlocked) return;
     audioEngine.unlock();
     audioEngine.playUiClick();
     const loaded = loadSavedGame();
@@ -880,11 +884,41 @@ export class GameEngine {
     audioEngine.handleVisibilityChange(false);
     if (this.pausedByExternalOverlay) {
       this.pausedByExternalOverlay = false;
-      if (this.screen === 'paused') {
+      if (!this.connectionBlocked && this.screen === 'paused') {
         this.screen = 'playing';
         audioEngine.setScreenMode('playing');
         this.emitHud();
       }
+    }
+  }
+
+  public setConnectionBlocked(blocked: boolean): void {
+    if (blocked) {
+      this.suspendForConnectionLoss();
+    } else {
+      this.resumeFromConnectionLoss();
+    }
+  }
+
+  public suspendForConnectionLoss(): void {
+    this.connectionBlocked = true;
+    this.clearHeldInputs();
+    audioEngine.setConnectionBlocked(true);
+    if (this.screen === 'playing') {
+      this.pausedByConnectionLoss = true;
+      this.screen = 'paused';
+      audioEngine.setScreenMode('paused');
+      saveGameSafe(this.save);
+      this.emitHud();
+    }
+  }
+
+  public resumeFromConnectionLoss(): void {
+    this.connectionBlocked = false;
+    audioEngine.setConnectionBlocked(false);
+    if (this.pausedByConnectionLoss) {
+      this.pausedByConnectionLoss = false;
+      this.emitHud();
     }
   }
 
@@ -6628,6 +6662,7 @@ export class GameEngine {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.connectionBlocked) return;
     this.keys.add(e.code);
     if (this.screen === 'playing') {
       if (e.code === 'Space') {
@@ -6658,7 +6693,7 @@ export class GameEngine {
   };
 
   private onMouseDown = (e: MouseEvent): void => {
-    if (this.screen !== 'playing') return;
+    if (this.connectionBlocked || this.screen !== 'playing') return;
     if (e.target !== this.renderer.domElement) return;
     audioEngine.unlock();
     if (e.button === 1 || (e.button === 0 && e.shiftKey)) {

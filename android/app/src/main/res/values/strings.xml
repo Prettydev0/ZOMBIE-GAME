@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">SURVIVOR\'S ADVENTURE</string>
-    <string name="title_activity_main">SURVIVOR\'S ADVENTURE</string>
+    <string name="app_name">Zombie Hunters Adventure</string>
+    <string name="title_activity_main">Zombie Hunters Adventure</string>
     <string name="package_name">com.survivorsadventure.game</string>
     <string name="custom_url_scheme">com.survivorsadventure.game</string>
     <!-- Google Official Android Test AdMob App ID (replace only when ready for release) -->

@@ -4,9 +4,11 @@ import { GameHUD } from './components/GameHUD';
 import { HudEditorOverlay } from './components/HudEditorOverlay';
 import { MobileControls } from './components/MobileControls';
 import { Modals } from './components/Modals';
+import { NoInternetScreen } from './components/NoInternetScreen';
 import { RareWeaponModal } from './components/RareWeaponModal';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { adMobService, type AdServiceState } from './ads/adMobService';
+import { connectionService, type ConnectivitySnapshot } from './network/connectionService';
 import { GameEngine } from './game/GameEngine';
 import { createInitialSaveData } from './game/catalog';
 import { hasSavedGame } from './game/saveSystem';
@@ -46,11 +48,20 @@ export default function App() {
   const [touchEnabled, setTouchEnabled] = useState<boolean>(true);
   const [adState, setAdState] = useState<AdServiceState>(() => adMobService.getState());
   const [adActionBusy, setAdActionBusy] = useState<boolean>(false);
+  const [connectivity, setConnectivity] = useState<ConnectivitySnapshot>(() =>
+    connectionService.getSnapshot(),
+  );
+  const [hasVerifiedLaunchInternet, setHasVerifiedLaunchInternet] = useState<boolean>(
+    () => connectionService.getSnapshot().status === 'online',
+  );
   const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     return window.innerHeight > window.innerWidth && (coarse || window.innerWidth < 640);
   });
+
+  const isConnected = connectivity.status === 'online';
+  const isConnectionBlocked = !hasVerifiedLaunchInternet || !isConnected;
 
   const fallbackSettings = useMemo(
     () => createDefaultGameSettings(graphicsQuality, touchEnabled),
@@ -96,6 +107,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    connectionService.start();
+    const unsubscribeConn = connectionService.subscribe((next) => {
+      setConnectivity(next);
+      if (next.status === 'online') {
+        setHasVerifiedLaunchInternet(true);
+      }
+    });
+    return () => {
+      unsubscribeConn();
+      connectionService.stop();
+    };
+  }, []);
+
+  useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
 
@@ -108,12 +133,18 @@ export default function App() {
     });
     engineRef.current = engine;
 
+    const initialOnline = connectionService.isOnline();
+    engine.setConnectionBlocked(!initialOnline);
+    adMobService.setNetworkOnline(initialOnline);
+
     adMobService.setAudioBridge({
       onAdWillPresent: () => engineRef.current?.suspendForExternalOverlay(),
       onAdDidDismiss: () => engineRef.current?.resumeFromExternalOverlay(),
     });
     const unsubscribeAds = adMobService.subscribe((next) => setAdState(next));
-    void adMobService.initialize();
+    if (initialOnline) {
+      void adMobService.initialize();
+    }
 
     const initSave = engine.getSaveSnapshot();
     setAudioSettings(initSave.audio);
@@ -127,6 +158,11 @@ export default function App() {
       engineRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    adMobService.setNetworkOnline(isConnected);
+    engineRef.current?.setConnectionBlocked(isConnectionBlocked);
+  }, [isConnected, isConnectionBlocked]);
 
   useEffect(() => {
     void adMobService.syncApplicationMuted(activeAudio.muted);
@@ -143,7 +179,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const engine = engineRef.current;
-      if (!engine || !hud) return;
+      if (!engine || !hud || isConnectionBlocked) return;
 
       if (hud.screen === 'playing' && hud.introActive && (e.code === 'Space' || e.code === 'Escape')) {
         e.preventDefault();
@@ -181,9 +217,10 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeModal, hud, hudEditorOpen]);
+  }, [activeModal, hud, hudEditorOpen, isConnectionBlocked]);
 
   const handleNewGame = () => {
+    if (isConnectionBlocked) return;
     requestLandscapeLock();
     setActiveModal('none');
     engineRef.current?.startNewGame();
@@ -191,6 +228,7 @@ export default function App() {
   };
 
   const handleContinue = () => {
+    if (isConnectionBlocked) return;
     requestLandscapeLock();
     setActiveModal('none');
     engineRef.current?.continueGame();
@@ -264,16 +302,30 @@ export default function App() {
       {/* Isolated WebGL Viewport Container */}
       <div ref={canvasMountRef} className="absolute inset-0 h-full w-full" />
 
-      {/* TITLE SCREEN OVER LIVE 3D WORLD */}
-      {hud?.screen === 'title' && activeModal === 'none' && (
+      {/* INITIAL LOADING / LAUNCH CONNECTION CHECK */}
+      {(!hud || (!hasVerifiedLaunchInternet && connectivity.status === 'checking')) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0e1114]">
+          <div className="text-center">
+            <div className="text-2xl md:text-3xl font-black uppercase tracking-widest text-zinc-100">
+              Zombie Hunters <span className="text-amber-400">Adventure</span>
+            </div>
+            <div className="mt-2 text-xs font-medium uppercase tracking-widest text-zinc-400">
+              {!hasVerifiedLaunchInternet ? 'Checking Internet Connection...' : 'Loading World...'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TITLE SCREEN OVER LIVE 3D WORLD (REQUIRES ACTIVE INTERNET) */}
+      {hasVerifiedLaunchInternet && isConnected && hud?.screen === 'title' && activeModal === 'none' && (
         <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-5 md:p-10">
           <div className="flex items-start justify-between">
             <div className="pointer-events-auto">
               {/* Bespoke SVG Title Lockup */}
               <svg
-                viewBox="0 0 540 120"
+                viewBox="0 0 560 120"
                 className="w-64 md:w-[440px] drop-shadow-[0_6px_18px_rgba(0,0,0,0.85)]"
-                aria-label="SURVIVOR'S ADVENTURE"
+                aria-label="Zombie Hunters Adventure"
               >
                 <rect x="0" y="10" width="6" height="92" fill="#f59e0b" />
                 <text
@@ -282,10 +334,10 @@ export default function App() {
                   fill="#f4f4f5"
                   fontSize="40"
                   fontWeight="900"
-                  letterSpacing="3"
+                  letterSpacing="2.5"
                   fontFamily="Inter, system-ui, sans-serif"
                 >
-                  SURVIVOR&apos;S
+                  ZOMBIE HUNTERS
                 </text>
                 <text
                   x="22"
@@ -456,6 +508,9 @@ export default function App() {
       {hud?.screen === 'paused' && activeModal === 'none' && !adState.adShowing && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-3 sm:p-4">
           <div className="max-h-[92dvh] w-full max-w-sm overflow-y-auto rounded-xl border border-[#323b47] bg-[#14181e] p-5 sm:p-6 text-center shadow-2xl">
+            <div className="mb-1 text-[10px] font-bold uppercase tracking-widest text-zinc-400">
+              Zombie Hunters Adventure
+            </div>
             <h2 className="text-xl font-black uppercase tracking-widest text-amber-400">
               Game Paused
             </h2>
@@ -615,6 +670,16 @@ export default function App() {
           onOpenPrivacyConsent={handleOpenPrivacyConsent}
         />
       )}
+
+      {/* MANDATORY INTERNET CONNECTION GATE */}
+      <NoInternetScreen
+        visible={connectivity.status === 'offline'}
+        isChecking={connectivity.isChecking}
+        pausedDuringSession={hasVerifiedLaunchInternet && Boolean(hud && hud.screen !== 'title')}
+        onTryAgain={() => {
+          void connectionService.retryNow();
+        }}
+      />
     </div>
   );
 }

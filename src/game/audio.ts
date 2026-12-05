@@ -18,13 +18,18 @@ class SurvivalAudioEngine {
   private menuDroneOsc1: OscillatorNode | null = null;
   private menuDroneOsc2: OscillatorNode | null = null;
   private menuDroneOsc3: OscillatorNode | null = null;
+  private menuDroneOsc2Trim: GainNode | null = null;
+  private menuDroneOsc3Trim: GainNode | null = null;
   private menuDroneFilter: BiquadFilterNode | null = null;
   private menuDroneGain: GainNode | null = null;
   private menuWindSource: AudioBufferSourceNode | null = null;
   private menuWindFilter: BiquadFilterNode | null = null;
   private menuWindGain: GainNode | null = null;
+  private menuWindBuffer: AudioBuffer | null = null;
   private menuTimer: number | null = null;
-  private menuStep = 0;
+  private menuStopTimeout: number | null = null;
+  private menuSessionId = 0;
+  private menuStep = -1;
 
   // Narration Playback & Preload State
   private introBuffers = new Map<number, AudioBuffer>();
@@ -70,6 +75,7 @@ class SurvivalAudioEngine {
   private musicStep = 0;
   private screenMode: ScreenMode = 'title';
   private isTabHidden = false;
+  private isConnectionBlocked = false;
 
   private settings: AudioSettings = {
     masterVolume: 1.0,
@@ -129,7 +135,19 @@ class SurvivalAudioEngine {
       this.bassEQ.connect(this.compressor);
       this.compressor.connect(this.ctx.destination);
 
-      // Pre-build 1 second white noise buffer
+      // Start all buses cleanly muted (avoid Web Audio's default gain=1.0 pop on creation)
+      const t0 = this.ctx.currentTime;
+      const initialMaster = this.settings.muted || this.isTabHidden ? 0 : (this.settings.masterVolume ?? 1.0);
+      this.masterGain.gain.setValueAtTime(initialMaster, t0);
+      this.menuMusicGain.gain.setValueAtTime(0, t0);
+      this.musicGain.gain.setValueAtTime(0, t0);
+      this.narrationGain.gain.setValueAtTime(0, t0);
+      this.sfxGain.gain.setValueAtTime(0, t0);
+      this.weaponGain.gain.setValueAtTime(0, t0);
+      this.ambienceGain.gain.setValueAtTime(0, t0);
+      this.zombieGain.gain.setValueAtTime(0, t0);
+
+      // Pre-build 1 second white noise buffer (used by gameplay SFX/ambience)
       const sampleRate = this.ctx.sampleRate;
       this.noiseBuffer = this.ctx.createBuffer(1, sampleRate, sampleRate);
       const data = this.noiseBuffer.getChannelData(0);
@@ -137,14 +155,51 @@ class SurvivalAudioEngine {
         data[i] = Math.random() * 2 - 1;
       }
 
+      // Pre-build a dedicated 4-second seamless crossfaded warm pink-wind buffer for Main Menu
+      this.menuWindBuffer = this.createSeamlessMenuWindBuffer(this.ctx, 4);
+
       this.applyVolumes();
-      this.startMenuHorrorMusic();
+      if (this.screenMode === 'title' && !this.isConnectionBlocked) {
+        this.startMenuHorrorMusic();
+      }
       this.startAmbienceLoop();
       this.startMusicLoop();
     }
-    if (this.ctx && this.ctx.state === 'suspended' && !this.isTabHidden && this.screenMode !== 'paused') {
+    if (
+      this.ctx &&
+      this.ctx.state === 'suspended' &&
+      !this.isTabHidden &&
+      !this.isConnectionBlocked &&
+      this.screenMode !== 'paused'
+    ) {
       this.ctx.resume().catch(() => {});
     }
+  }
+
+  public setConnectionBlocked(blocked: boolean): void {
+    if (this.isConnectionBlocked === blocked) return;
+    this.isConnectionBlocked = blocked;
+    if (!this.ctx) return;
+
+    if (blocked) {
+      this.stopIntroNarration();
+      this.stopMenuHorrorMusic(false);
+      this.muteBusesImmediately();
+      if (this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+      return;
+    }
+
+    if (!this.isTabHidden && this.screenMode !== 'paused') {
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      if (this.screenMode === 'title') {
+        this.startMenuHorrorMusic();
+      }
+    }
+    this.applyVolumes();
   }
 
   private canPlayGameplayAudio(): boolean {
@@ -153,6 +208,7 @@ class SurvivalAudioEngine {
         this.ctx.state === 'running' &&
         !this.settings.muted &&
         !this.isTabHidden &&
+        !this.isConnectionBlocked &&
         this.screenMode === 'playing',
     );
   }
@@ -168,9 +224,12 @@ class SurvivalAudioEngine {
       }
       return;
     }
-    if (this.screenMode === 'playing' || this.screenMode === 'title') {
+    if (!this.isConnectionBlocked && (this.screenMode === 'playing' || this.screenMode === 'title')) {
       if (this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
+      }
+      if (this.screenMode === 'title') {
+        this.startMenuHorrorMusic();
       }
       this.applyVolumes();
     }
@@ -210,6 +269,9 @@ class SurvivalAudioEngine {
     if (mode !== 'playing') {
       this.stopIntroNarration();
     }
+    if (mode !== 'title') {
+      this.stopMenuHorrorMusic(true);
+    }
     if (mode === 'paused') {
       this.muteBusesImmediately();
       if (this.ctx && this.ctx.state === 'running') {
@@ -217,12 +279,15 @@ class SurvivalAudioEngine {
       }
       return;
     }
-    if (!this.isTabHidden && (mode === 'playing' || mode === 'title' || mode === 'ending')) {
+    if (!this.isTabHidden && !this.isConnectionBlocked && (mode === 'playing' || mode === 'title' || mode === 'ending')) {
       if (this.ctx && this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
       }
     }
-    if (prev !== mode || mode === 'dead' || mode === 'ending') {
+    if (mode === 'title' && this.ctx && !this.isTabHidden && !this.isConnectionBlocked) {
+      this.startMenuHorrorMusic();
+    }
+    if (prev !== mode || mode === 'dead' || mode === 'ending' || mode === 'title') {
       this.applyVolumes();
     }
   }
@@ -247,17 +312,25 @@ class SurvivalAudioEngine {
       return;
     }
     const t = this.ctx.currentTime;
-    const master = this.settings.muted || this.isTabHidden ? 0 : (this.settings.masterVolume ?? 1.0);
+    const master =
+      this.settings.muted || this.isTabHidden || this.isConnectionBlocked
+        ? 0
+        : (this.settings.masterVolume ?? 1.0);
     const onTitle = this.screenMode === 'title';
     const inGameplay = this.screenMode === 'playing';
     const inEnding = this.screenMode === 'ending';
     const duck = this.narrationDucking ? 0.38 : 1.0;
 
+    this.masterGain.gain.cancelScheduledValues(t);
     this.masterGain.gain.setTargetAtTime(master, t, 0.03);
 
     // Main Menu Music runs seamlessly on title screen, fades out cleanly once gameplay starts or game pauses
-    const menuVol = onTitle && !this.isTabHidden ? (this.settings.menuMusicVolume ?? 0.62) * 0.54 : 0;
-    this.menuMusicGain.gain.setTargetAtTime(menuVol, t, onTitle ? 0.28 : 0.12);
+    const menuVol =
+      onTitle && !this.isTabHidden && !this.isConnectionBlocked && !this.settings.muted
+        ? Math.max(0, Math.min(1, this.settings.menuMusicVolume ?? 0.62)) * 0.42
+        : 0;
+    this.menuMusicGain.gain.cancelScheduledValues(t);
+    this.menuMusicGain.gain.setTargetAtTime(menuVol, t, onTitle ? 0.24 : 0.08);
 
     // Gameplay score, ambience, and combat SFX only sound during active gameplay (plus victory score on ending)
     const gameMusicTarget = inGameplay || inEnding ? this.settings.musicVolume * 0.44 * duck : 0;
@@ -289,61 +362,213 @@ class SurvivalAudioEngine {
   }
 
   // ---------------------------------------------------------------------------
-  // MAIN MENU DARK ZOMBIE-APOCALYPSE HORROR SCORE (SEAMLESS, NO RESTART ON MODALS)
+  // MAIN MENU DARK ZOMBIE-APOCALYPSE HORROR SCORE (SEAMLESS, SINGLE INSTANCE)
   // ---------------------------------------------------------------------------
 
-  private startMenuHorrorMusic(): void {
-    if (!this.ctx || !this.menuMusicGain || this.menuTimer !== null) return;
+  private createSeamlessMenuWindBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+    const sampleRate = ctx.sampleRate;
+    const length = Math.max(sampleRate, Math.floor(sampleRate * durationSec));
+    const fadeSamples = Math.min(Math.floor(sampleRate * 0.25), Math.floor(length * 0.15));
+    const rawLength = length + fadeSamples;
+    const raw = new Float32Array(rawLength);
 
-    // Deep ominous dissonant horror drone bed (continuous oscillators never restarted across modals)
+    // Voss-style 3-stage pink/brown warmth filter eliminates harsh white-noise fizz
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let maxAbs = 0.001;
+    for (let i = 0; i < rawLength; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.95 * b2 + white * 0.048;
+      const sample = b0 + b1 + b2 + white * 0.015;
+      raw[i] = sample;
+      const abs = Math.abs(sample);
+      if (abs > maxAbs) maxAbs = abs;
+    }
+
+    const buffer = ctx.createBuffer(1, length, sampleRate);
+    const out = buffer.getChannelData(0);
+    const norm = 0.72 / maxAbs;
+    for (let i = 0; i < length; i++) {
+      out[i] = raw[i] * norm;
+    }
+
+    // Equal-power overlap-add across loop boundary so sample[length-1] -> sample[0] is completely continuous
+    for (let i = 0; i < fadeSamples; i++) {
+      const t = i / fadeSamples;
+      const fadeIn = Math.sin(t * Math.PI * 0.5);
+      const fadeOut = Math.cos(t * Math.PI * 0.5);
+      out[i] = out[i] * fadeIn + raw[length + i] * norm * fadeOut;
+    }
+
+    return buffer;
+  }
+
+  private teardownMenuAudioNodes(): void {
+    if (this.menuTimer !== null) {
+      clearInterval(this.menuTimer);
+      this.menuTimer = null;
+    }
+    if (this.menuStopTimeout !== null) {
+      clearTimeout(this.menuStopTimeout);
+      this.menuStopTimeout = null;
+    }
+    const stopAndDisconnect = (node: AudioScheduledSourceNode | null) => {
+      if (!node) return;
+      try {
+        node.stop();
+      } catch {
+        // Ignore if already stopped
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    };
+    const disconnectNode = (node: AudioNode | null) => {
+      if (!node) return;
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    };
+
+    stopAndDisconnect(this.menuDroneOsc1);
+    stopAndDisconnect(this.menuDroneOsc2);
+    stopAndDisconnect(this.menuDroneOsc3);
+    stopAndDisconnect(this.menuWindSource);
+    disconnectNode(this.menuDroneOsc2Trim);
+    disconnectNode(this.menuDroneOsc3Trim);
+    disconnectNode(this.menuDroneFilter);
+    disconnectNode(this.menuDroneGain);
+    disconnectNode(this.menuWindFilter);
+    disconnectNode(this.menuWindGain);
+
+    this.menuDroneOsc1 = null;
+    this.menuDroneOsc2 = null;
+    this.menuDroneOsc3 = null;
+    this.menuDroneOsc2Trim = null;
+    this.menuDroneOsc3Trim = null;
+    this.menuDroneFilter = null;
+    this.menuDroneGain = null;
+    this.menuWindSource = null;
+    this.menuWindFilter = null;
+    this.menuWindGain = null;
+  }
+
+  private stopMenuHorrorMusic(fadeOut: boolean): void {
+    this.menuSessionId += 1;
+    const session = this.menuSessionId;
+
+    if (this.menuTimer !== null) {
+      clearInterval(this.menuTimer);
+      this.menuTimer = null;
+    }
+    if (this.menuStopTimeout !== null) {
+      clearTimeout(this.menuStopTimeout);
+      this.menuStopTimeout = null;
+    }
+
+    if (!fadeOut || !this.ctx || !this.menuMusicGain) {
+      this.teardownMenuAudioNodes();
+      return;
+    }
+
+    const t = this.ctx.currentTime;
+    this.menuMusicGain.gain.cancelScheduledValues(t);
+    this.menuMusicGain.gain.setTargetAtTime(0, t, 0.06);
+
+    const hasNodes = Boolean(
+      this.menuDroneOsc1 || this.menuDroneOsc2 || this.menuDroneOsc3 || this.menuWindSource,
+    );
+    if (!hasNodes) return;
+
+    this.menuStopTimeout = window.setTimeout(() => {
+      this.menuStopTimeout = null;
+      if (this.menuSessionId !== session || this.screenMode === 'title') {
+        return;
+      }
+      this.teardownMenuAudioNodes();
+    }, 260);
+  }
+
+  private startMenuHorrorMusic(): void {
+    if (!this.ctx || !this.menuMusicGain || this.screenMode !== 'title' || this.isConnectionBlocked) return;
+
+    // Cancel any pending fade-out teardown if user returned quickly to Main Menu
+    if (this.menuStopTimeout !== null) {
+      clearTimeout(this.menuStopTimeout);
+      this.menuStopTimeout = null;
+    }
+
+    // Strictly enforce single Main Menu instance
+    if (this.menuTimer !== null && this.menuDroneOsc1 !== null) {
+      return;
+    }
+    this.teardownMenuAudioNodes();
+    this.menuSessionId += 1;
+    this.menuStep = -1;
+
+    const t = this.ctx.currentTime + 0.015;
+
+    // Smooth dark E-minor drone bed (no low-frequency sawtooth beating or resonant clipping)
     this.menuDroneFilter = this.ctx.createBiquadFilter();
     this.menuDroneFilter.type = 'lowpass';
-    this.menuDroneFilter.frequency.value = 185;
-    this.menuDroneFilter.Q.value = 2.4;
+    this.menuDroneFilter.frequency.setValueAtTime(160, t);
+    this.menuDroneFilter.Q.setValueAtTime(0.75, t);
 
     this.menuDroneGain = this.ctx.createGain();
-    this.menuDroneGain.gain.value = 0.24;
+    this.menuDroneGain.gain.setValueAtTime(0.0001, t);
+    this.menuDroneGain.gain.linearRampToValueAtTime(0.14, t + 0.35);
 
     this.menuDroneOsc1 = this.ctx.createOscillator();
     this.menuDroneOsc1.type = 'sine';
-    this.menuDroneOsc1.frequency.value = 41.2; // Low E1 sub
+    this.menuDroneOsc1.frequency.setValueAtTime(41.2, t); // Low E1 foundation
 
     this.menuDroneOsc2 = this.ctx.createOscillator();
     this.menuDroneOsc2.type = 'triangle';
-    this.menuDroneOsc2.frequency.value = 61.74; // B1 dark fifth
+    this.menuDroneOsc2.frequency.setValueAtTime(61.74, t); // B1 dark fifth
+    this.menuDroneOsc2Trim = this.ctx.createGain();
+    this.menuDroneOsc2Trim.gain.setValueAtTime(0.45, t);
 
+    // Gentle octave shimmer (slow 0.16Hz chorus breath instead of 2.45Hz sawtooth rattle)
     this.menuDroneOsc3 = this.ctx.createOscillator();
-    this.menuDroneOsc3.type = 'sawtooth';
-    this.menuDroneOsc3.frequency.value = 43.65; // F1 minor-second rub
-
-    const osc3Trim = this.ctx.createGain();
-    osc3Trim.gain.value = 0.28;
+    this.menuDroneOsc3.type = 'sine';
+    this.menuDroneOsc3.frequency.setValueAtTime(82.56, t); // E2 + 0.16Hz slow shimmer
+    this.menuDroneOsc3Trim = this.ctx.createGain();
+    this.menuDroneOsc3Trim.gain.setValueAtTime(0.24, t);
 
     this.menuDroneOsc1.connect(this.menuDroneFilter);
-    this.menuDroneOsc2.connect(this.menuDroneFilter);
-    this.menuDroneOsc3.connect(osc3Trim);
-    osc3Trim.connect(this.menuDroneFilter);
+    this.menuDroneOsc2.connect(this.menuDroneOsc2Trim);
+    this.menuDroneOsc2Trim.connect(this.menuDroneFilter);
+    this.menuDroneOsc3.connect(this.menuDroneOsc3Trim);
+    this.menuDroneOsc3Trim.connect(this.menuDroneFilter);
     this.menuDroneFilter.connect(this.menuDroneGain);
     this.menuDroneGain.connect(this.menuMusicGain);
 
-    this.menuDroneOsc1.start();
-    this.menuDroneOsc2.start();
-    this.menuDroneOsc3.start();
+    this.menuDroneOsc1.start(t);
+    this.menuDroneOsc2.start(t);
+    this.menuDroneOsc3.start(t);
 
-    if (this.noiseBuffer) {
+    if (this.menuWindBuffer) {
       this.menuWindSource = this.ctx.createBufferSource();
-      this.menuWindSource.buffer = this.noiseBuffer;
+      this.menuWindSource.buffer = this.menuWindBuffer;
       this.menuWindSource.loop = true;
       this.menuWindFilter = this.ctx.createBiquadFilter();
       this.menuWindFilter.type = 'bandpass';
-      this.menuWindFilter.frequency.value = 290;
-      this.menuWindFilter.Q.value = 2.8;
+      this.menuWindFilter.frequency.setValueAtTime(270, t);
+      this.menuWindFilter.Q.setValueAtTime(0.85, t);
       this.menuWindGain = this.ctx.createGain();
-      this.menuWindGain.gain.value = 0.14;
+      this.menuWindGain.gain.setValueAtTime(0.0001, t);
+      this.menuWindGain.gain.linearRampToValueAtTime(0.09, t + 0.4);
       this.menuWindSource.connect(this.menuWindFilter);
       this.menuWindFilter.connect(this.menuWindGain);
       this.menuWindGain.connect(this.menuMusicGain);
-      this.menuWindSource.start();
+      this.menuWindSource.start(t);
     }
 
     this.menuTimer = window.setInterval(() => {
@@ -361,24 +586,71 @@ class SurvivalAudioEngine {
     }, 680);
   }
 
+  private playMenuNote(
+    freq: number,
+    dur: number,
+    type: OscillatorType,
+    vol: number,
+    dest: AudioNode,
+    time: number,
+  ): void {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, time);
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(vol, time + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.0008, time + dur);
+    g.gain.linearRampToValueAtTime(0, time + dur + 0.02);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(time);
+    osc.stop(time + dur + 0.025);
+  }
+
+  private playMenuSubKick(
+    vol: number,
+    startHz: number,
+    endHz: number,
+    dur: number,
+    dest: AudioNode,
+    time: number,
+  ): void {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(startHz, time);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(26, endHz), time + dur);
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(vol, time + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.0008, time + dur);
+    g.gain.linearRampToValueAtTime(0, time + dur + 0.02);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(time);
+    osc.stop(time + dur + 0.025);
+  }
+
   private playMenuHorrorStep(): void {
     if (!this.ctx || !this.menuMusicGain) return;
-    const t = this.ctx.currentTime;
+    const t = this.ctx.currentTime + 0.015;
     this.menuStep = (this.menuStep + 1) % 32;
 
     // Slow breathing filter swell across the sub-bass horror pad
     if (this.menuDroneFilter) {
-      const sweepHz = 135 + Math.sin(this.menuStep * 0.28) * 75 + (this.menuStep % 16 === 0 ? 55 : 0);
-      this.menuDroneFilter.frequency.setTargetAtTime(Math.max(90, sweepHz), t, 0.45);
+      const sweepHz = 135 + Math.sin(this.menuStep * 0.28) * 45 + (this.menuStep % 16 === 0 ? 30 : 0);
+      this.menuDroneFilter.frequency.setTargetAtTime(Math.max(105, sweepHz), t, 0.45);
     }
     if (this.menuWindFilter) {
-      this.menuWindFilter.frequency.setTargetAtTime(240 + Math.sin(this.menuStep * 0.35) * 110, t, 0.55);
+      this.menuWindFilter.frequency.setTargetAtTime(240 + Math.sin(this.menuStep * 0.35) * 85, t, 0.55);
     }
 
-    // Distant double horror heartbeat pulse
+    // Distant double horror heartbeat pulse (balanced headroom so bassEQ + compressor stay clean)
     if (this.menuStep % 8 === 0) {
-      this.playSubKick(0.42, 68, 28, 0.34, this.menuMusicGain, t);
-      this.playSubKick(0.28, 60, 26, 0.26, this.menuMusicGain, t + 0.24);
+      this.playMenuSubKick(0.22, 64, 30, 0.38, this.menuMusicGain, t);
+      this.playMenuSubKick(0.16, 56, 28, 0.26, this.menuMusicGain, t + 0.24);
     }
 
     // Haunting minor-second / tritone apocalyptic piano & eerie bowed strings motif
@@ -390,31 +662,33 @@ class SurvivalAudioEngine {
     ];
     const mFreq = melody[this.menuStep];
     if (mFreq) {
-      this.playNote(mFreq, 1.15, 'triangle', 0.14, this.menuMusicGain, t);
+      this.playMenuNote(mFreq, 1.15, 'triangle', 0.13, this.menuMusicGain, t);
       // Eerie slightly flat ghostly overtone shimmer
-      this.playNote(mFreq * 1.994, 0.95, 'sine', 0.055, this.menuMusicGain, t + 0.04);
+      this.playMenuNote(mFreq * 1.994, 0.95, 'sine', 0.05, this.menuMusicGain, t + 0.04);
     }
 
     // Tension metallic chime / abandoned industrial creak every 16 steps
     if (this.menuStep === 6 || this.menuStep === 22) {
       const metalFreq = this.menuStep === 6 ? 311.13 : 277.18;
-      this.playNote(metalFreq, 1.3, 'sine', 0.065, this.menuMusicGain, t);
-      this.playNote(metalFreq * 1.414, 1.1, 'sine', 0.035, this.menuMusicGain, t + 0.02);
+      this.playMenuNote(metalFreq, 1.3, 'sine', 0.06, this.menuMusicGain, t);
+      this.playMenuNote(metalFreq * 1.414, 1.1, 'sine', 0.032, this.menuMusicGain, t + 0.02);
     }
 
-    // Subtle gritty noise scrape on turnaround
-    if ((this.menuStep === 15 || this.menuStep === 31) && this.noiseBuffer) {
+    // Smooth atmospheric wind swell on phrase turnaround (using seamless warm wind buffer, no sharp crackle)
+    if ((this.menuStep === 15 || this.menuStep === 31) && this.menuWindBuffer) {
       const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
+      src.buffer = this.menuWindBuffer;
+      src.loop = true;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(520, t);
-      bp.frequency.exponentialRampToValueAtTime(210, t + 0.75);
-      bp.Q.value = 4.2;
+      bp.frequency.setValueAtTime(420, t);
+      bp.frequency.exponentialRampToValueAtTime(190, t + 0.78);
+      bp.Q.setValueAtTime(1.1, t);
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.07, t + 0.18);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.8);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.042, t + 0.22);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + 0.78);
+      g.gain.linearRampToValueAtTime(0, t + 0.82);
       src.connect(bp);
       bp.connect(g);
       g.connect(this.menuMusicGain);
@@ -1396,7 +1670,16 @@ class SurvivalAudioEngine {
   }
 
   public playUiClick(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted || this.isTabHidden || this.screenMode === 'paused') return;
+    if (
+      !this.ctx ||
+      !this.sfxGain ||
+      this.settings.muted ||
+      this.isTabHidden ||
+      this.isConnectionBlocked ||
+      this.screenMode === 'paused'
+    ) {
+      return;
+    }
     if (this.ctx.state !== 'running') return;
     // Play quiet subtle click via masterGain so it still responds crisply on Title screen too
     const dest = this.screenMode === 'title' ? this.masterGain : this.sfxGain;
@@ -1406,10 +1689,8 @@ class SurvivalAudioEngine {
 
   public dispose(): void {
     this.stopIntroNarration();
-    if (this.menuTimer !== null) {
-      clearInterval(this.menuTimer);
-      this.menuTimer = null;
-    }
+    this.stopMenuHorrorMusic(false);
+    this.menuWindBuffer = null;
     if (this.musicTimer !== null) {
       clearInterval(this.musicTimer);
       this.musicTimer = null;
@@ -1419,10 +1700,6 @@ class SurvivalAudioEngine {
       this.ambienceDetailTimer = null;
     }
     try {
-      this.menuDroneOsc1?.stop();
-      this.menuDroneOsc2?.stop();
-      this.menuDroneOsc3?.stop();
-      this.menuWindSource?.stop();
       this.ambienceOsc?.stop();
       this.ambienceOsc2?.stop();
       this.weatherNoiseSource?.stop();
