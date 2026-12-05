@@ -122,8 +122,8 @@ function cropCanvas(
 function extractWeaponsFromSheet(img: HTMLImageElement): string[] {
   const w = img.width;
   const h = img.height;
-  const pw = 640;
-  const ph = 360;
+  const pw = 960;
+  const ph = 540;
   const scanH = Math.floor(ph * 0.87); // Exclude bottom text caption strip
   const pCanvas = document.createElement('canvas');
   pCanvas.width = pw;
@@ -133,13 +133,13 @@ function extractWeaponsFromSheet(img: HTMLImageElement): string[] {
   pCtx.drawImage(img, 0, 0, pw, ph);
   const data = pCtx.getImageData(0, 0, pw, scanH).data;
 
-  // Sample background RGB from corner (2, 2)
-  const bgIdx = (2 * pw + 2) * 4;
+  // Sample background RGB from corner (3, 3)
+  const bgIdx = (3 * pw + 3) * 4;
   const bgR = data[bgIdx];
   const bgG = data[bgIdx + 1];
   const bgB = data[bgIdx + 2];
 
-  // Build foreground binary mask with 1px dilation to merge detached attachments/lasers inside one weapon
+  // Build foreground binary mask with 2px dilation to merge detached attachments/lasers inside one weapon
   const rawFg = new Uint8Array(pw * scanH);
   for (let y = 0; y < scanH; y++) {
     for (let x = 0; x < pw; x++) {
@@ -148,24 +148,25 @@ function extractWeaponsFromSheet(img: HTMLImageElement): string[] {
         Math.abs(data[idx] - bgR) +
         Math.abs(data[idx + 1] - bgG) +
         Math.abs(data[idx + 2] - bgB);
-      if (diff > 24) {
+      if (diff > 22) {
         rawFg[y * pw + x] = 1;
       }
     }
   }
 
   const fg = new Uint8Array(pw * scanH);
-  for (let y = 1; y < scanH - 1; y++) {
-    for (let x = 1; x < pw - 1; x++) {
-      if (
-        rawFg[y * pw + x] ||
-        rawFg[y * pw + x - 1] ||
-        rawFg[y * pw + x + 1] ||
-        rawFg[(y - 1) * pw + x] ||
-        rawFg[(y + 1) * pw + x]
-      ) {
-        fg[y * pw + x] = 1;
+  for (let y = 2; y < scanH - 2; y++) {
+    for (let x = 2; x < pw - 2; x++) {
+      let hit = false;
+      for (let dy = -2; dy <= 2 && !hit; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (rawFg[(y + dy) * pw + (x + dx)]) {
+            hit = true;
+            break;
+          }
+        }
       }
+      if (hit) fg[y * pw + x] = 1;
     }
   }
 
@@ -178,7 +179,7 @@ function extractWeaponsFromSheet(img: HTMLImageElement): string[] {
   }
 
   const visited = new Uint8Array(pw * scanH);
-  const boxes: BBox[] = [];
+  const rawBoxes: BBox[] = [];
   const queue = new Int32Array(pw * scanH);
 
   for (let y = 0; y < scanH; y++) {
@@ -207,7 +208,6 @@ function extractWeaponsFromSheet(img: HTMLImageElement): string[] {
         if (cy < minY) minY = cy;
         if (cy > maxY) maxY = cy;
 
-        // 4-neighbor flood fill
         if (cx > 0 && fg[curr - 1] && !visited[curr - 1]) {
           visited[curr - 1] = 1;
           queue[qTail++] = curr - 1;
@@ -228,8 +228,8 @@ function extractWeaponsFromSheet(img: HTMLImageElement): string[] {
 
       const bw = maxX - minX + 1;
       const bh = maxY - minY + 1;
-      if (bw >= 12 && bh >= 7 && count >= 45) {
-        boxes.push({
+      if (bw >= 10 && bh >= 6 && count >= 40) {
+        rawBoxes.push({
           x0: minX,
           y0: minY,
           x1: maxX + 1,
@@ -240,12 +240,43 @@ function extractWeaponsFromSheet(img: HTMLImageElement): string[] {
     }
   }
 
-  // Sort reading order: cluster into rows (~18px vertical tolerance on 360px proxy), then left-to-right
-  boxes.sort((a, b) => a.cy - b.cy);
+  // Merge nearby bounding boxes belonging to the same gun (e.g. scope/muzzle separated by thin gap)
+  const merged: BBox[] = [];
+  const used = new Uint8Array(rawBoxes.length);
+  for (let i = 0; i < rawBoxes.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const cur = { ...rawBoxes[i] };
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let j = 0; j < rawBoxes.length; j++) {
+        if (used[j]) continue;
+        const o = rawBoxes[j];
+        const horizGap = Math.max(0, Math.max(cur.x0, o.x0) - Math.min(cur.x1, o.x1));
+        const vertGap = Math.max(0, Math.max(cur.y0, o.y0) - Math.min(cur.y1, o.y1));
+        if (horizGap <= 10 && vertGap <= 8) {
+          cur.x0 = Math.min(cur.x0, o.x0);
+          cur.y0 = Math.min(cur.y0, o.y0);
+          cur.x1 = Math.max(cur.x1, o.x1);
+          cur.y1 = Math.max(cur.y1, o.y1);
+          cur.cy = (cur.y0 + cur.y1) * 0.5;
+          used[j] = 1;
+          changed = true;
+        }
+      }
+    }
+    if (cur.x1 - cur.x0 >= 18 && cur.y1 - cur.y0 >= 10) {
+      merged.push(cur);
+    }
+  }
+
+  // Sort reading order: cluster into rows (~27px vertical tolerance on 540px proxy), then left-to-right
+  merged.sort((a, b) => a.cy - b.cy);
   const rows: BBox[][] = [];
-  for (const b of boxes) {
+  for (const b of merged) {
     const lastRow = rows[rows.length - 1];
-    if (lastRow && Math.abs(lastRow[0].cy - b.cy) < 18) {
+    if (lastRow && Math.abs(lastRow[0].cy - b.cy) < 27) {
       lastRow.push(b);
     } else {
       rows.push([b]);
@@ -260,14 +291,14 @@ function extractWeaponsFromSheet(img: HTMLImageElement): string[] {
 
   const scaleX = w / pw;
   const scaleY = h / ph;
-  const pad = 3;
+  const pad = 5;
 
   return ordered.map((b) => {
     const sx = Math.max(0, Math.floor((b.x0 - pad) * scaleX));
     const sy = Math.max(0, Math.floor((b.y0 - pad) * scaleY));
     const sw = Math.min(w - sx, Math.ceil((b.x1 - b.x0 + pad * 2) * scaleX));
     const sh = Math.min(h - sy, Math.ceil((b.y1 - b.y0 + pad * 2) * scaleY));
-    return cropCanvas(img, sx, sy, sw, sh, { r: bgR, g: bgG, b: bgB, tol: 28 }, 220);
+    return cropCanvas(img, sx, sy, sw, sh, { r: bgR, g: bgG, b: bgB, tol: 28 }, 240);
   });
 }
 

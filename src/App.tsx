@@ -6,6 +6,7 @@ import { MobileControls } from './components/MobileControls';
 import { Modals } from './components/Modals';
 import { RareWeaponModal } from './components/RareWeaponModal';
 import { TutorialOverlay } from './components/TutorialOverlay';
+import { adMobService, type AdServiceState } from './ads/adMobService';
 import { GameEngine } from './game/GameEngine';
 import { createInitialSaveData } from './game/catalog';
 import { hasSavedGame } from './game/saveSystem';
@@ -43,6 +44,8 @@ export default function App() {
   );
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('medium');
   const [touchEnabled, setTouchEnabled] = useState<boolean>(true);
+  const [adState, setAdState] = useState<AdServiceState>(() => adMobService.getState());
+  const [adActionBusy, setAdActionBusy] = useState<boolean>(false);
   const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
@@ -100,7 +103,17 @@ export default function App() {
       setHud(snapshot);
     });
     engine.setContextLostHandler((lost) => setContextLost(lost));
+    engine.setDungeonClearedExitHandler(() => {
+      void adMobService.showInterstitialAtTransition('dungeon_completed');
+    });
     engineRef.current = engine;
+
+    adMobService.setAudioBridge({
+      onAdWillPresent: () => engineRef.current?.suspendForExternalOverlay(),
+      onAdDidDismiss: () => engineRef.current?.resumeFromExternalOverlay(),
+    });
+    const unsubscribeAds = adMobService.subscribe((next) => setAdState(next));
+    void adMobService.initialize();
 
     const initSave = engine.getSaveSnapshot();
     setAudioSettings(initSave.audio);
@@ -108,10 +121,16 @@ export default function App() {
     setTouchEnabled(initSave.touchControlsEnabled);
 
     return () => {
+      unsubscribeAds();
+      adMobService.setAudioBridge(null);
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    void adMobService.syncApplicationMuted(activeAudio.muted);
+  }, [activeAudio.muted]);
 
   const openModal = (m: ActiveModal) => {
     setActiveModal(m);
@@ -195,6 +214,49 @@ export default function App() {
     setTouchEnabled(next.controls.touchControlsEnabled);
     setGraphicsQuality(resolveEffectiveGraphicsQuality(next));
     engineRef.current?.updateGameSettings(next);
+  };
+
+  const handleRecoverAtBase = async () => {
+    if (adActionBusy) return;
+    setAdActionBusy(true);
+    try {
+      await adMobService.showInterstitialAtTransition('game_over_recovery');
+    } finally {
+      setAdActionBusy(false);
+      engineRef.current?.respawnAtBase();
+    }
+  };
+
+  const handleFieldReviveAd = async () => {
+    if (adActionBusy) return;
+    setAdActionBusy(true);
+    try {
+      const result = await adMobService.showRewardedAdFor('field_revive');
+      if (result.rewarded) {
+        engineRef.current?.reviveInPlace();
+      }
+    } finally {
+      setAdActionBusy(false);
+    }
+  };
+
+  const handleSupplyDropAd = async (): Promise<boolean> => {
+    if (adActionBusy) return false;
+    setAdActionBusy(true);
+    try {
+      const result = await adMobService.showRewardedAdFor('supply_drop');
+      if (result.rewarded) {
+        engineRef.current?.grantEmergencySupplyDrop();
+        return true;
+      }
+      return false;
+    } finally {
+      setAdActionBusy(false);
+    }
+  };
+
+  const handleOpenPrivacyConsent = async () => {
+    return adMobService.openPrivacyOptionsForm();
   };
 
   return (
@@ -391,7 +453,7 @@ export default function App() {
       )}
 
       {/* PAUSE MENU */}
-      {hud?.screen === 'paused' && activeModal === 'none' && (
+      {hud?.screen === 'paused' && activeModal === 'none' && !adState.adShowing && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-3 sm:p-4">
           <div className="max-h-[92dvh] w-full max-w-sm overflow-y-auto rounded-xl border border-[#323b47] bg-[#14181e] p-5 sm:p-6 text-center shadow-2xl">
             <h2 className="text-xl font-black uppercase tracking-widest text-amber-400">
@@ -436,13 +498,26 @@ export default function App() {
               Your equipment, level, coins, and base upgrades remain intact. Evacuate back to your
               Survival Base Medical Bay to recover.
             </p>
-            <button
-              type="button"
-              onClick={() => engineRef.current?.respawnAtBase()}
-              className="mt-5 w-full rounded-lg bg-amber-500 py-3 text-sm font-black uppercase tracking-wider text-zinc-950 hover:bg-amber-400"
-            >
-              Recover at Survival Base
-            </button>
+            <div className="mt-5 flex flex-col gap-2.5">
+              {adState.isNativeAndroid && adState.canRequestAds && adState.rewardedReady && (
+                <button
+                  type="button"
+                  disabled={adActionBusy}
+                  onClick={() => void handleFieldReviveAd()}
+                  className="w-full rounded-lg border border-emerald-400 bg-emerald-500 py-3 text-sm font-black uppercase tracking-wider text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  {adActionBusy ? 'Loading Ad...' : 'Watch Ad · Field Revive (Full HP)'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={adActionBusy}
+                onClick={() => void handleRecoverAtBase()}
+                className="w-full rounded-lg bg-amber-500 py-3 text-sm font-black uppercase tracking-wider text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                Recover at Survival Base
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -465,18 +540,24 @@ export default function App() {
             <div className="mt-5 flex flex-wrap gap-3">
               <button
                 type="button"
-                onClick={() => {
+                disabled={adActionBusy}
+                onClick={async () => {
+                  await adMobService.showInterstitialAtTransition('dungeon_completed');
                   engineRef.current?.enterZone('overworld');
                   engineRef.current?.setScreen('playing');
                 }}
-                className="rounded-lg bg-emerald-500 px-5 py-2.5 text-xs font-black uppercase tracking-wider text-zinc-950 hover:bg-emerald-400"
+                className="rounded-lg bg-emerald-500 px-5 py-2.5 text-xs font-black uppercase tracking-wider text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
               >
                 Explore Restored World
               </button>
               <button
                 type="button"
-                onClick={() => engineRef.current?.setScreen('title')}
-                className="rounded-lg border border-[#323b47] bg-[#182220] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-zinc-200"
+                disabled={adActionBusy}
+                onClick={async () => {
+                  await adMobService.showInterstitialAtTransition('dungeon_completed');
+                  engineRef.current?.setScreen('title');
+                }}
+                className="rounded-lg border border-[#323b47] bg-[#182220] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-zinc-200 disabled:opacity-50"
               >
                 Main Menu
               </button>
@@ -528,6 +609,10 @@ export default function App() {
           onReplayTutorial={() => engineRef.current?.replayTutorial()}
           onDevTriggerWorldEvent={(id) => engineRef.current?.triggerWorldEvent(id)}
           onDevFastForwardEvents={(secs) => engineRef.current?.devFastForwardEvents(secs)}
+          adState={adState}
+          adActionBusy={adActionBusy}
+          onWatchRewardedSupplyDrop={handleSupplyDropAd}
+          onOpenPrivacyConsent={handleOpenPrivacyConsent}
         />
       )}
     </div>

@@ -148,7 +148,7 @@ export function buildWorldZone(
   ): THREE.Mesh => {
     const m = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, h, d)), mat);
     m.position.set(x, y, z);
-    m.castShadow = true;
+    m.castShadow = h >= 0.7 && w >= 0.35;
     m.receiveShadow = true;
     group.add(m);
     if (h >= 1.5) {
@@ -324,20 +324,40 @@ export function buildWorldZone(
         map: textures.asphalt,
         normalMap: textures.groundNormal,
         normalScale: new THREE.Vector2(0.35, 0.35),
-        roughness: 0.85,
+        roughness: 0.78,
+      }),
+    );
+    const curbMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.bunkerConcrete,
+        color: 0xb6bec8,
+        roughness: 0.82,
       }),
     );
     const roadNS = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(7.5, 110)), roadMat);
     roadNS.rotation.x = -Math.PI / 2;
     roadNS.position.set(22, 0.02, -5);
     roadNS.receiveShadow = true;
+    const curbLeft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 0.08, 110)), curbMat);
+    curbLeft.position.set(18.05, 0.03, -5);
+    curbLeft.receiveShadow = true;
+    const curbRight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 0.08, 110)), curbMat);
+    curbRight.position.set(25.95, 0.03, -5);
+    curbRight.receiveShadow = true;
+
     const roadEW = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(55, 6.5)), roadMat);
     roadEW.rotation.x = -Math.PI / 2;
     roadEW.position.set(36, 0.025, -24);
     roadEW.receiveShadow = true;
-    group.add(roadNS, roadEW);
+    const curbEWTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(55, 0.08, 0.42)), curbMat);
+    curbEWTop.position.set(36, 0.03, -27.45);
+    curbEWTop.receiveShadow = true;
+    const curbEWBot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(55, 0.08, 0.42)), curbMat);
+    curbEWBot.position.set(36, 0.03, -20.55);
+    curbEWBot.receiveShadow = true;
+    group.add(roadNS, curbLeft, curbRight, roadEW, curbEWTop, curbEWBot);
 
-    const slab = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(22, 0.08, 22)), roadMat);
+    const slab = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(22, 0.08, 22)), curbMat);
     slab.position.set(0, 0.02, 0);
     slab.receiveShadow = true;
     group.add(slab);
@@ -347,7 +367,7 @@ export function buildWorldZone(
         map: textures.woodPlank,
         normalMap: textures.woodNormal,
         normalScale: new THREE.Vector2(0.65, 0.65),
-        roughness: 0.84,
+        roughness: 0.78,
       }),
     );
     const metalMat = trackMat(
@@ -356,19 +376,19 @@ export function buildWorldZone(
         normalMap: textures.metalNormal,
         normalScale: new THREE.Vector2(0.75, 0.75),
         roughnessMap: textures.metalRoughness,
-        roughness: 0.52,
-        metalness: 0.68,
+        roughness: 0.46,
+        metalness: 0.62,
       }),
     );
-    const sandbagMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7c7056, roughness: 0.95 }));
+    const sandbagMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x9b8c6b, roughness: 0.92 }));
     const steelWallMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x3b4450,
+        color: 0x4b5563,
         normalMap: textures.metalNormal,
         normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: textures.metalRoughness,
-        metalness: 0.74,
-        roughness: 0.36,
+        metalness: 0.68,
+        roughness: 0.34,
       }),
     );
 
@@ -640,8 +660,8 @@ export function buildWorldZone(
     });
 
     // 3. Storage Area
-    const crateMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x4a573e, roughness: 0.78 }));
-    const drumMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x993d28, metalness: 0.45, roughness: 0.5 }));
+    const crateMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x5c6e4c, roughness: 0.74 }));
+    const drumMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc2492d, metalness: 0.42, roughness: 0.46 }));
     addBox(5.5, 0.45, -6.8, 1.5, 0.9, 1.2, crateMat, true);
     addBox(7.2, 0.35, -6.5, 1.1, 0.7, 1.1, woodMat, true);
     const drumCount = 1 + baseUpgrades.storage;
@@ -1035,16 +1055,16 @@ export function buildWorldZone(
     const foliageUpperGeo = trackGeo(new THREE.ConeGeometry(1.3, 2.8, 7));
     const foliageMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: storyFlags.worldCured ? 0x3b7a3e : 0x2f462d,
-        roughness: 0.84,
+        color: storyFlags.worldCured ? 0x45a349 : 0x3b6e35,
+        roughness: 0.8,
       }),
     );
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
     const crownsLower = new THREE.InstancedMesh(foliageLowerGeo, foliageMat, treeCount);
     const crownsUpper = new THREE.InstancedMesh(foliageUpperGeo, foliageMat, treeCount);
     trunks.castShadow = graphicsQuality !== 'low';
-    crownsLower.castShadow = graphicsQuality !== 'low';
-    crownsUpper.castShadow = graphicsQuality !== 'low';
+    crownsLower.castShadow = graphicsQuality === 'high' || graphicsQuality === 'ultra';
+    crownsUpper.castShadow = graphicsQuality === 'ultra';
     const dummy = new THREE.Object3D();
     const tint = new THREE.Color();
     for (let i = 0; i < treeCount; i++) {
@@ -1075,7 +1095,7 @@ export function buildWorldZone(
       dummy.updateMatrix();
       crownsUpper.setMatrixAt(i, dummy.matrix);
 
-      tint.setHSL(0.28 + ((i % 7) - 3) * 0.015, storyFlags.worldCured ? 0.45 : 0.27, 0.28 + (i % 4) * 0.04);
+      tint.setHSL(0.29 + ((i % 7) - 3) * 0.015, storyFlags.worldCured ? 0.56 : 0.42, 0.36 + (i % 4) * 0.05);
       crownsLower.setColorAt(i, tint);
       crownsUpper.setColorAt(i, tint);
       if (Math.hypot(tx, tz) < 63.5) circleColliders.push({ x: tx, z: tz, radius: 0.65 * sc });
@@ -1095,10 +1115,10 @@ export function buildWorldZone(
     const rockGeo = trackGeo(new THREE.DodecahedronGeometry(1.5, 0));
     const rockMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x52565b,
+        color: 0x6b727d,
         normalMap: textures.stoneNormal,
         normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: 0.9,
+        roughness: 0.84,
       }),
     );
     const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
@@ -1128,13 +1148,13 @@ export function buildWorldZone(
 
     // Instanced Wild Grass & Scrub Tufts (1 GPU draw call for atmospheric depth)
     const rawGrassCount =
-      graphicsQuality === 'low' ? 40 : graphicsQuality === 'medium' ? 95 : graphicsQuality === 'ultra' ? 240 : 185;
-    const grassCount = Math.max(30, Math.round(rawGrassCount * foliageMult));
-    const grassGeo = trackGeo(new THREE.ConeGeometry(0.24, 0.64, 4));
+      graphicsQuality === 'low' ? 48 : graphicsQuality === 'medium' ? 110 : graphicsQuality === 'ultra' ? 280 : 210;
+    const grassCount = Math.max(36, Math.round(rawGrassCount * foliageMult));
+    const grassGeo = trackGeo(new THREE.ConeGeometry(0.26, 0.68, 4));
     const grassMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: storyFlags.worldCured ? 0x4ade80 : 0x4d5e37,
-        roughness: 0.88,
+        color: storyFlags.worldCured ? 0x56eb8f : 0x6ea843,
+        roughness: 0.8,
       }),
     );
     const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
@@ -1144,8 +1164,8 @@ export function buildWorldZone(
       let gx = Math.cos(ang) * dist;
       let gz = Math.sin(ang) * dist;
       if (Math.abs(gx - 22) < 5.2 || (Math.abs(gz + 24) < 5 && gx > 12)) gx += 7;
-      const sc = 0.72 + (i % 5) * 0.14;
-      dummy.position.set(gx, 0.25 * sc, gz);
+      const sc = 0.78 + (i % 5) * 0.14;
+      dummy.position.set(gx, 0.27 * sc, gz);
       dummy.rotation.set((i % 3 - 1) * 0.14, i * 0.8, ((i + 1) % 3 - 1) * 0.14);
       dummy.scale.set(sc * (0.9 + (i % 3) * 0.12), sc * (0.95 + (i % 4) * 0.12), sc);
       dummy.updateMatrix();
@@ -1154,6 +1174,40 @@ export function buildWorldZone(
     grassInst.instanceMatrix.needsUpdate = true;
     grassInst.computeBoundingSphere();
     group.add(grassInst);
+
+    // Colorful Wildflower & Clover Clusters (1 GPU draw call, enriches Overworld color palette)
+    const bloomCount = graphicsQuality === 'low' ? 32 : Math.round(88 * foliageMult);
+    const bloomGeo = trackGeo(new THREE.OctahedronGeometry(0.21, 0));
+    const bloomMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0x166534,
+        emissiveIntensity: storyFlags.worldCured ? 0.65 : 0.42,
+        roughness: 0.4,
+      }),
+    );
+    const bloomsInst = new THREE.InstancedMesh(bloomGeo, bloomMat, bloomCount);
+    const bloomTint = new THREE.Color();
+    const bloomPalette = [0xfcd34d, 0x38bdf8, 0xfb7185, 0x4ade80, 0xe879f9];
+    for (let i = 0; i < bloomCount; i++) {
+      const ang = (i * 2.39996 + 1.3) % (Math.PI * 2);
+      const dist = 16 + ((i * 23) % 44);
+      let bx = Math.cos(ang) * dist;
+      let bz = Math.sin(ang) * dist;
+      if (Math.abs(bx) < 4.5 || Math.abs(bz) < 4.5) bx += 6.5;
+      const sc = 0.8 + (i % 4) * 0.16;
+      dummy.position.set(bx, 0.22 * sc, bz);
+      dummy.rotation.set(i * 0.4, i * 0.9, 0);
+      dummy.scale.set(sc * 1.15, sc * 0.72, sc * 1.15);
+      dummy.updateMatrix();
+      bloomsInst.setMatrixAt(i, dummy.matrix);
+      bloomTint.setHex(bloomPalette[i % bloomPalette.length]);
+      bloomsInst.setColorAt(i, bloomTint);
+    }
+    bloomsInst.instanceMatrix.needsUpdate = true;
+    if (bloomsInst.instanceColor) bloomsInst.instanceColor.needsUpdate = true;
+    bloomsInst.computeBoundingSphere();
+    group.add(bloomsInst);
 
     addChest('ow_chest_1', 'common', 17, 14, -0.5);
     addChest('ow_chest_2', 'common', -18, 12, 0.8);
@@ -1245,7 +1299,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const obsMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x161b26, roughness: 0.78, metalness: 0.2 }));
+    const obsMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x222c3d, roughness: 0.72, metalness: 0.22 }));
     const crystalMat = trackMat(
       new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.4, roughness: 0.15, metalness: 0.3 }),
     );
@@ -1321,18 +1375,19 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const demonStone = trackMat(new THREE.MeshStandardMaterial({ color: 0x24192e, roughness: 0.8 }));
+    const demonStone = trackMat(new THREE.MeshStandardMaterial({ color: 0x342442, roughness: 0.75 }));
     const runeGlow = trackMat(new THREE.MeshStandardMaterial({ color: 0xa855f7, emissive: 0x9333ea, emissiveIntensity: 1.6 }));
 
     for (let i = 0; i < 20; i++) {
       const ang = (i / 20) * Math.PI * 2;
       addBox(Math.cos(ang) * 45, 4, Math.sin(ang) * 45, 5, 8, 5, demonStone);
     }
-    [[-10, 12], [10, 12], [-10, -4], [10, -4], [-10, -18], [10, -18]].forEach(([px, pz]) => {
+    [[-10, 12], [10, 12], [-10, -4], [10, -4], [-10, -18], [10, -18]].forEach(([px, pz], idx) => {
       addBox(px, 2.5, pz, 2.2, 5, 2.2, demonStone, true);
-      const brazier = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.32, 8, 8)), runeGlow);
-      brazier.position.set(px, 5.2, pz);
+      const brazier = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.36, 0)), runeGlow);
+      brazier.position.set(px, 5.25, pz);
       group.add(brazier);
+      animatedMeshes.push({ mesh: brazier, speed: 1.8 + idx * 0.15, axis: 'bob', baseY: 5.25 });
     });
 
     addResourceNode('d2_skull_1', 'demonSkulls', -22, 18);
@@ -1409,7 +1464,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const basaltMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x231514, roughness: 0.9 }));
+    const basaltMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x34201f, roughness: 0.85 }));
     const fireGlow = trackMat(new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xf97316, emissiveIntensity: 2.0 }));
     for (let i = 0; i < 18; i++) {
       const ang = (i / 18) * Math.PI * 2;
@@ -1478,7 +1533,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const glacierMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x26485e, roughness: 0.35, metalness: 0.15 }));
+    const glacierMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x356480, roughness: 0.3, metalness: 0.15 }));
     const iceGlow = trackMat(new THREE.MeshStandardMaterial({ color: 0x67e8f9, emissive: 0x06b6d4, emissiveIntensity: 1.5, roughness: 0.15 }));
 
     for (let i = 0; i < 24; i++) {
@@ -1526,7 +1581,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const barkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2c2018, bumpMap: textures.woodBump, bumpScale: 0.06, roughness: 0.94 }));
+    const barkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3f2e22, bumpMap: textures.woodBump, bumpScale: 0.06, roughness: 0.9 }));
     const sporeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x16a34a, emissiveIntensity: 1.5, transparent: true, opacity: 0.85 }));
 
     // Haunted gnarled perimeter trees & giant roots
@@ -1545,11 +1600,19 @@ export function buildWorldZone(
       }
     }
 
-    // Interior colossal roots & poison mist pools
-    [[-13, 12], [13, 12], [-15, -8], [15, -8]].forEach(([rx, rz]) => {
+    // Interior colossal roots, Elven Rune Obelisks, arcane wisps & mist pools
+    const elfRuneMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x10b981, emissiveIntensity: 1.75, roughness: 0.2 }));
+    [[-13, 12], [13, 12], [-15, -8], [15, -8]].forEach(([rx, rz], idx) => {
       const rootPillar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.0, 1.8, 5.5, 8)), barkMat);
       rootPillar.position.set(rx, 2.75, rz);
-      group.add(rootPillar);
+      rootPillar.castShadow = graphicsQuality !== 'low';
+      const runeRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(1.22, 0.1, 6, 16)), elfRuneMat);
+      runeRing.rotation.x = Math.PI / 2;
+      runeRing.position.set(rx, 3.2, rz);
+      const wisp = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.45, 0)), sporeMat);
+      wisp.position.set(rx, 6.2, rz);
+      group.add(rootPillar, runeRing, wisp);
+      animatedMeshes.push({ mesh: wisp, speed: 2.0 + idx * 0.25, axis: 'bob', baseY: 6.2 });
       circleColliders.push({ x: rx, z: rz, radius: 1.55 });
     });
 
@@ -1589,7 +1652,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const steelMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1c2c30, metalness: 0.72, roughness: 0.35 }));
+    const steelMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x283e45, metalness: 0.68, roughness: 0.32 }));
     const bioGlow = trackMat(
       new THREE.MeshStandardMaterial({ color: 0x2dd4bf, emissive: 0x0d9488, emissiveIntensity: 1.5, transparent: true, opacity: 0.85 }),
     );
@@ -1655,7 +1718,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const sandstoneMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3b2f20, bumpMap: textures.stoneBump, bumpScale: 0.04, roughness: 0.85 }));
+    const sandstoneMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x57452e, bumpMap: textures.stoneBump, bumpScale: 0.04, roughness: 0.8 }));
     const goldMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xfbbf24, emissive: 0xd97706, emissiveIntensity: 0.85, metalness: 0.85, roughness: 0.22 }));
 
     [-20, -6, 8, 22].forEach((cz) => {
@@ -1708,7 +1771,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const slateMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1b2638, roughness: 0.7 }));
+    const slateMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x26354f, roughness: 0.65 }));
     const stormGlow = trackMat(new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.9 }));
 
     for (let i = 0; i < 16; i++) {
@@ -1758,7 +1821,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const voidStone = trackMat(new THREE.MeshStandardMaterial({ color: 0x1e1535, metalness: 0.7, roughness: 0.3 }));
+    const voidStone = trackMat(new THREE.MeshStandardMaterial({ color: 0x2b1e4d, metalness: 0.65, roughness: 0.28 }));
     const voidGlow = trackMat(new THREE.MeshStandardMaterial({ color: 0xc084fc, emissive: 0x9333ea, emissiveIntensity: 1.9 }));
 
     const ring1 = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(15, 0.28, 8, 36)), voidGlow);
@@ -1809,7 +1872,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const sanctuaryMarble = trackMat(new THREE.MeshStandardMaterial({ color: 0x19231f, roughness: 0.32, metalness: 0.45 }));
+    const sanctuaryMarble = trackMat(new THREE.MeshStandardMaterial({ color: 0x24342e, roughness: 0.28, metalness: 0.42 }));
     const elixirMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 1.9, roughness: 0.15 }));
     const mastersGold = trackMat(
       new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xd97706, emissiveIntensity: 0.85, metalness: 0.92, roughness: 0.16 }),
@@ -1927,7 +1990,7 @@ export function buildWorldZone(
     groundMesh.receiveShadow = true;
     group.add(groundMesh);
 
-    const steelWall = trackMat(new THREE.MeshStandardMaterial({ color: 0x262d38, metalness: 0.72, roughness: 0.36 }));
+    const steelWall = trackMat(new THREE.MeshStandardMaterial({ color: 0x333c4b, metalness: 0.66, roughness: 0.34 }));
     const arenaGlow = trackMat(new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 1.7 }));
 
     for (let i = 0; i < 20; i++) {

@@ -610,4 +610,6 @@ export interface HudSnapshot {
   arenaWave: number;
   bestArenaWave: number;
   ambientZoneLabel?: string;
+  playerRooted?: boolean;
+  bossSpecialLabel?: string;
 }

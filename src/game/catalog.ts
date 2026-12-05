@@ -1508,12 +1508,12 @@ export const DUNGEONS: DungeonDef[] = [
     id: 'dungeon_forest',
     number: 5,
     name: 'Dungeon of the Lost Forest',
-    subtitle: 'Haunted Forest, Giant Roots & Poison Mist',
+    subtitle: 'Haunted Forest, Giant Roots & Arcane Mist',
     requiredLevel: 1000,
     description:
-      'Overgrown twilight woods choked with colossal twisted roots and toxic mist. Harvest Nature Essence and slay the Ancient Forest Beast.',
-    objectiveText: 'Collect Nature Essence & defeat the Ancient Forest Beast',
-    bossName: 'Ancient Forest Beast',
+      'Overgrown twilight woods choked with twisted roots and toxic mist. Harvest Nature Essence and overcome the Ancient Forest Elf Mage wielding an arcane staff.',
+    objectiveText: 'Collect Nature Essence & defeat the Ancient Forest Elf Mage',
+    bossName: 'Ancient Forest Elf Mage',
     accentColor: '#4ade80',
     collectibleKey: 'natureEssence',
     rewardsSummary: 'Nature Essence, Big Crystals, Mythical Supply Chests',
@@ -1692,7 +1692,7 @@ export const QUESTS: QuestDef[] = [
   {
     id: 'q11_forest',
     title: 'Dungeon 5: Lost Forest (Lv 1000)',
-    description: 'Brave the haunted forest and defeat the Ancient Forest Beast.',
+    description: 'Brave the haunted forest and defeat the Ancient Forest Elf Mage.',
     isStory: true,
     objective: { type: 'clear_dungeon_boss', target: 1, zoneId: 'dungeon_forest' },
     rewards: { xp: 520000, coins: 11000, medkits: 5 },
@@ -1773,24 +1773,24 @@ export const QUESTS: QuestDef[] = [
  */
 export function getXpRequiredForLevel(level: number): number {
   if (level <= 100) {
-    // Balanced ~13% slower early-game leveling for earned progression
-    return Math.floor(96 + level * 17 + Math.pow(level, 1.36) * 0.74);
+    // Earned survival progression pacing across Lv 1-100
+    return Math.floor(110 + level * 19 + Math.pow(level, 1.38) * 0.82);
   }
   if (level <= 250) {
     const d = level - 100;
-    return Math.floor(2180 + d * 39 + Math.pow(d, 1.46) * 1.28);
+    return Math.floor(2450 + d * 43 + Math.pow(d, 1.47) * 1.38);
   }
   if (level <= 500) {
     const d = level - 250;
-    return Math.floor(8800 + d * 68 + Math.pow(d, 1.43) * 1.55);
+    return Math.floor(9600 + d * 74 + Math.pow(d, 1.44) * 1.68);
   }
   if (level <= 800) {
     const d = level - 500;
-    return Math.floor(30500 + d * 120 + Math.pow(d, 1.39) * 2.05);
+    return Math.floor(33500 + d * 130 + Math.pow(d, 1.4) * 2.2);
   }
   if (level <= 1200) {
     const d = level - 800;
-    return Math.floor(76000 + d * 190 + Math.pow(d, 1.36) * 2.55);
+    return Math.floor(83000 + d * 205 + Math.pow(d, 1.37) * 2.75);
   }
   const d = level - 1200;
   return Math.floor(168000 + d * 275 + Math.pow(d, 1.31) * 3.1);
@@ -2057,7 +2057,7 @@ export function createInitialSaveData(): SaveData {
     coins: 120,
     killsTotal: 0,
     currentZone: 'overworld',
-    worldTimeHours: 8.5,
+    worldTimeHours: 10.0,
     torchOn: false,
     defeatedMilestoneBosses: [],
     inventory: {

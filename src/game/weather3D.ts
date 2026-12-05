@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { WeatherType } from './types';
 
-const RAIN_COUNT = 680;
-const SAND_MOTE_COUNT = 520;
-const SAND_STREAK_COUNT = 200;
+const RAIN_COUNT = 540;
+const SPLASH_COUNT = 120;
+const SAND_MOTE_COUNT = 420;
+const SAND_STREAK_COUNT = 160;
 
 const BOX_HALF_X = 24;
 const BOX_HALF_Z = 22;
@@ -41,6 +42,13 @@ export class WeatherParticleSystem {
   private rainZ = new Float32Array(RAIN_COUNT);
   private rainSpeed = new Float32Array(RAIN_COUNT);
 
+  private splashLines: THREE.LineSegments;
+  private splashMat: THREE.LineBasicMaterial;
+  private splashPosAttr: THREE.BufferAttribute;
+  private splashX = new Float32Array(SPLASH_COUNT);
+  private splashZ = new Float32Array(SPLASH_COUNT);
+  private splashLife = new Float32Array(SPLASH_COUNT);
+
   private sandPoints: THREE.Points;
   private sandMat: THREE.PointsMaterial;
   private sandPosAttr: THREE.BufferAttribute;
@@ -68,7 +76,7 @@ export class WeatherParticleSystem {
       this.rainX[i] = (Math.random() - 0.5) * BOX_HALF_X * 2;
       this.rainY[i] = Math.random() * BOX_HEIGHT;
       this.rainZ[i] = (Math.random() - 0.5) * BOX_HALF_Z * 2;
-      this.rainSpeed[i] = 24 + Math.random() * 10;
+      this.rainSpeed[i] = 25 + Math.random() * 10;
     }
     const rainGeo = new THREE.BufferGeometry();
     this.rainPosAttr = new THREE.BufferAttribute(rainPositions, 3);
@@ -76,7 +84,7 @@ export class WeatherParticleSystem {
     rainGeo.setAttribute('position', this.rainPosAttr);
 
     this.rainMat = new THREE.LineBasicMaterial({
-      color: 0xa5d8ff,
+      color: 0xd0ecff,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -84,6 +92,28 @@ export class WeatherParticleSystem {
     this.rainLines = new THREE.LineSegments(rainGeo, this.rainMat);
     this.rainLines.frustumCulled = false;
     this.rainLines.visible = false;
+
+    // 1b. Ground rain splash crown ticks (2 short V-ticks per splash)
+    const splashPositions = new Float32Array(SPLASH_COUNT * 4 * 3);
+    for (let i = 0; i < SPLASH_COUNT; i++) {
+      this.splashX[i] = (Math.random() - 0.5) * BOX_HALF_X * 1.6;
+      this.splashZ[i] = (Math.random() - 0.5) * BOX_HALF_Z * 1.6;
+      this.splashLife[i] = Math.random() * 0.25;
+    }
+    const splashGeo = new THREE.BufferGeometry();
+    this.splashPosAttr = new THREE.BufferAttribute(splashPositions, 3);
+    this.splashPosAttr.setUsage(THREE.DynamicDrawUsage);
+    splashGeo.setAttribute('position', this.splashPosAttr);
+
+    this.splashMat = new THREE.LineBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.splashLines = new THREE.LineSegments(splashGeo, this.splashMat);
+    this.splashLines.frustumCulled = false;
+    this.splashLines.visible = false;
 
     // 2. Swirling Sandstorm Motes (Points with soft radial texture)
     this.sandTex = createSandMoteTexture();
@@ -136,7 +166,7 @@ export class WeatherParticleSystem {
     this.sandStreaks.frustumCulled = false;
     this.sandStreaks.visible = false;
 
-    this.group.add(this.rainLines, this.sandPoints, this.sandStreaks);
+    this.group.add(this.rainLines, this.splashLines, this.sandPoints, this.sandStreaks);
   }
 
   public update(
@@ -149,6 +179,7 @@ export class WeatherParticleSystem {
   ): void {
     if (!activeInZone || weather === 'clear' || intensity <= 0.01) {
       this.rainLines.visible = false;
+      this.splashLines.visible = false;
       this.sandPoints.visible = false;
       this.sandStreaks.visible = false;
       return;
@@ -158,14 +189,16 @@ export class WeatherParticleSystem {
 
     if (weather === 'rain') {
       this.rainLines.visible = true;
+      this.splashLines.visible = true;
       this.sandPoints.visible = false;
       this.sandStreaks.visible = false;
-      this.rainMat.opacity = 0.68 * intensity;
+      this.rainMat.opacity = 0.78 * intensity;
+      this.splashMat.opacity = 0.65 * intensity;
 
       const arr = this.rainPosAttr.array as Float32Array;
-      const windX = -4.2;
-      const windZ = 1.75;
-      const streakLen = 1.15;
+      const windX = -3.8;
+      const windZ = 1.6;
+      const streakLen = 1.32;
 
       for (let i = 0; i < RAIN_COUNT; i++) {
         const spd = this.rainSpeed[i];
@@ -198,8 +231,38 @@ export class WeatherParticleSystem {
         arr[baseIdx + 5] = wz - windZ * (streakLen / spd);
       }
       this.rainPosAttr.needsUpdate = true;
+
+      const spArr = this.splashPosAttr.array as Float32Array;
+      for (let i = 0; i < SPLASH_COUNT; i++) {
+        this.splashLife[i] += dt;
+        if (this.splashLife[i] >= 0.24) {
+          this.splashLife[i] = 0;
+          this.splashX[i] = (Math.random() - 0.5) * BOX_HALF_X * 1.5;
+          this.splashZ[i] = (Math.random() - 0.5) * BOX_HALF_Z * 1.5;
+        }
+        const p = this.splashLife[i] / 0.24;
+        const r = 0.08 + p * 0.28;
+        const h = Math.sin(p * Math.PI) * 0.14;
+        const wx = centerX + this.splashX[i];
+        const wz = centerZ + this.splashZ[i];
+        const b = i * 12;
+        spArr[b] = wx - r * 0.4;
+        spArr[b + 1] = 0.04;
+        spArr[b + 2] = wz;
+        spArr[b + 3] = wx - r;
+        spArr[b + 4] = 0.04 + h;
+        spArr[b + 5] = wz;
+        spArr[b + 6] = wx + r * 0.4;
+        spArr[b + 7] = 0.04;
+        spArr[b + 8] = wz;
+        spArr[b + 9] = wx + r;
+        spArr[b + 10] = 0.04 + h;
+        spArr[b + 11] = wz;
+      }
+      this.splashPosAttr.needsUpdate = true;
     } else if (weather === 'sandstorm') {
       this.rainLines.visible = false;
+      this.splashLines.visible = false;
       this.sandPoints.visible = true;
       this.sandStreaks.visible = true;
       this.sandMat.opacity = 0.6 * intensity;
@@ -255,6 +318,8 @@ export class WeatherParticleSystem {
   public dispose(): void {
     this.rainLines.geometry.dispose();
     this.rainMat.dispose();
+    this.splashLines.geometry.dispose();
+    this.splashMat.dispose();
     this.sandPoints.geometry.dispose();
     this.sandMat.dispose();
     this.sandStreaks.geometry.dispose();

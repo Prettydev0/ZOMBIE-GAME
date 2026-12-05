@@ -126,7 +126,10 @@ export function mergeWithDefaults(parsed: SaveData): SaveData {
     ...parsed,
     version: 6,
     currentZone: migratedZone === 'arena' ? 'overworld' : migratedZone,
-    worldTimeHours: typeof parsed.worldTimeHours === 'number' ? parsed.worldTimeHours : base.worldTimeHours,
+    worldTimeHours:
+      typeof parsed.worldTimeHours === 'number' && Number.isFinite(parsed.worldTimeHours)
+        ? ((parsed.worldTimeHours % 24) + 24) % 24
+        : base.worldTimeHours,
     torchOn: typeof parsed.torchOn === 'boolean' ? parsed.torchOn : base.torchOn,
     defeatedMilestoneBosses: migratedMilestones,
     inventory: {

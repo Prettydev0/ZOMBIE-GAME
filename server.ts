@@ -139,11 +139,32 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    process.env.DISABLE_HMR = 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
+
+    // Vite 8 still emits transport.connect(createHMRHandler(handleMessage)) inside /@vite/client
+    // even when hmr: false, causing unhandled "WebSocket closed without opened." errors behind proxies.
+    app.get('/@vite/client', async (req: Request, res: Response, next) => {
+      try {
+        const result = await vite.transformRequest(req.originalUrl);
+        if (!result) {
+          next();
+          return;
+        }
+        const patched = result.code.replace(
+          /transport\.connect\(createHMRHandler\([^)]*\)\);?/g,
+          '/* HMR WebSocket transport disabled */',
+        );
+        res.status(200).type('application/javascript').send(patched);
+      } catch {
+        next();
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     app.use(express.static(DIST_DIR));

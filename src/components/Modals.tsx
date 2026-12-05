@@ -4,7 +4,6 @@ import {
   Backpack,
   CheckCircle2,
   Coins,
-  Compass,
   Eye,
   Flame,
   Hammer,
@@ -51,6 +50,7 @@ import { LoadedSpriteBank } from '../game/spriteAssets';
 import { DUNGEON_IMAGES, UPGRADE_IMAGES } from '../game/upgradeDungeonImages';
 import { resolveWeaponThumb } from '../game/weaponImages';
 import { WORLD_EVENT_DEFS } from '../game/worldEvents';
+import type { AdServiceState } from '../ads/adMobService';
 import {
   ActiveModal,
   ArmourId,
@@ -107,6 +107,10 @@ interface ModalsProps {
   onReplayTutorial: () => void;
   onDevTriggerWorldEvent?: (id: WorldEventId) => void;
   onDevFastForwardEvents?: (seconds: number) => void;
+  adState?: AdServiceState;
+  adActionBusy?: boolean;
+  onWatchRewardedSupplyDrop?: () => Promise<boolean>;
+  onOpenPrivacyConsent?: () => Promise<{ opened: boolean; message: string }>;
 }
 
 const WEAPON_CATEGORIES: { id: 'all' | WeaponCategory; label: string }[] = [
@@ -120,71 +124,343 @@ const WEAPON_CATEGORIES: { id: 'all' | WeaponCategory; label: string }[] = [
   { id: 'launcher', label: 'Launchers' },
 ];
 
+const UPGRADE_CARD_THEMES: Record<
+  BaseUpgradeKey,
+  {
+    category: string;
+    border: string;
+    surfaceBg: string;
+    badgeCls: string;
+    titleCls: string;
+    btnCls: string;
+    pipActive: string;
+  }
+> = {
+  garden: {
+    category: 'Eco & Sustenance',
+    border: '#22c55e',
+    surfaceBg: 'linear-gradient(160deg, #132a20 0%, #16212c 70%)',
+    badgeCls: 'border-emerald-400/75 bg-emerald-950/90 text-emerald-300',
+    titleCls: 'text-emerald-300',
+    btnCls: 'from-emerald-500 via-green-400 to-lime-400 text-zinc-950 shadow-[0_4px_14px_rgba(34,197,94,0.35)]',
+    pipActive: 'bg-emerald-400',
+  },
+  medical: {
+    category: 'Medical & Recovery',
+    border: '#10b981',
+    surfaceBg: 'linear-gradient(160deg, #112922 0%, #16212c 70%)',
+    badgeCls: 'border-emerald-400/75 bg-emerald-950/90 text-emerald-300',
+    titleCls: 'text-emerald-300',
+    btnCls: 'from-emerald-500 via-teal-400 to-green-400 text-zinc-950 shadow-[0_4px_14px_rgba(16,185,129,0.35)]',
+    pipActive: 'bg-emerald-400',
+  },
+  quarters: {
+    category: 'Squad Quarters',
+    border: '#34d399',
+    surfaceBg: 'linear-gradient(160deg, #132a23 0%, #16212c 70%)',
+    badgeCls: 'border-teal-400/75 bg-teal-950/90 text-teal-200',
+    titleCls: 'text-teal-300',
+    btnCls: 'from-teal-400 via-emerald-400 to-green-400 text-zinc-950 shadow-[0_4px_14px_rgba(52,211,153,0.35)]',
+    pipActive: 'bg-teal-400',
+  },
+  shelter: {
+    category: 'Core Shelter',
+    border: '#f59e0b',
+    surfaceBg: 'linear-gradient(160deg, #2d2210 0%, #18212c 70%)',
+    badgeCls: 'border-amber-400/80 bg-amber-950/90 text-amber-200',
+    titleCls: 'text-amber-300',
+    btnCls: 'from-amber-400 via-yellow-400 to-orange-400 text-zinc-950 shadow-[0_4px_14px_rgba(245,158,11,0.35)]',
+    pipActive: 'bg-amber-400',
+  },
+  shop: {
+    category: 'Trade Terminal',
+    border: '#eab308',
+    surfaceBg: 'linear-gradient(160deg, #2b230f 0%, #18212c 70%)',
+    badgeCls: 'border-yellow-400/80 bg-yellow-950/90 text-yellow-200',
+    titleCls: 'text-yellow-300',
+    btnCls: 'from-yellow-400 via-amber-400 to-orange-400 text-zinc-950 shadow-[0_4px_14px_rgba(234,179,8,0.35)]',
+    pipActive: 'bg-yellow-400',
+  },
+  storage: {
+    category: 'Supply Logistics',
+    border: '#38bdf8',
+    surfaceBg: 'linear-gradient(160deg, #122638 0%, #18212c 70%)',
+    badgeCls: 'border-sky-400/80 bg-sky-950/90 text-sky-200',
+    titleCls: 'text-sky-300',
+    btnCls: 'from-sky-400 via-cyan-400 to-blue-400 text-zinc-950 shadow-[0_4px_14px_rgba(56,189,248,0.35)]',
+    pipActive: 'bg-sky-400',
+  },
+  workshop: {
+    category: 'Armory Engineering',
+    border: '#0ea5e9',
+    surfaceBg: 'linear-gradient(160deg, #11253a 0%, #18212c 70%)',
+    badgeCls: 'border-cyan-400/80 bg-cyan-950/90 text-cyan-200',
+    titleCls: 'text-cyan-300',
+    btnCls: 'from-cyan-400 via-sky-400 to-blue-400 text-zinc-950 shadow-[0_4px_14px_rgba(14,165,233,0.35)]',
+    pipActive: 'bg-cyan-400',
+  },
+  turret: {
+    category: 'Automated Defense',
+    border: '#f97316',
+    surfaceBg: 'linear-gradient(160deg, #301912 0%, #18212c 70%)',
+    badgeCls: 'border-orange-400/80 bg-orange-950/90 text-orange-200',
+    titleCls: 'text-orange-300',
+    btnCls: 'from-orange-500 via-red-400 to-amber-400 text-zinc-950 shadow-[0_4px_14px_rgba(249,115,22,0.35)]',
+    pipActive: 'bg-orange-400',
+  },
+  walls: {
+    category: 'Perimeter Defense',
+    border: '#ef4444',
+    surfaceBg: 'linear-gradient(160deg, #2e1518 0%, #18212c 70%)',
+    badgeCls: 'border-rose-400/80 bg-rose-950/90 text-rose-200',
+    titleCls: 'text-rose-300',
+    btnCls: 'from-rose-500 via-orange-400 to-amber-400 text-zinc-950 shadow-[0_4px_14px_rgba(239,68,68,0.35)]',
+    pipActive: 'bg-rose-400',
+  },
+};
+
+const DungeonsCrestSvg: React.FC<{ className?: string }> = ({ className = 'h-7 w-7 shrink-0' }) => (
+  <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+    <defs>
+      <radialGradient id="dgnPortalGlow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stopColor="#f43f5e" />
+        <stop offset="55%" stopColor="#9333ea" />
+        <stop offset="100%" stopColor="#1e1b4b" stopOpacity="0" />
+      </radialGradient>
+    </defs>
+    <circle cx="24" cy="24" r="21" fill="url(#dgnPortalGlow)" opacity="0.7" />
+    <path
+      d="M11 39V22a13 13 0 0 1 26 0v17H11z"
+      fill="#140924"
+      stroke="#f59e0b"
+      strokeWidth="2.4"
+    />
+    <path
+      d="M15 38V23a9 9 0 0 1 18 0v15"
+      fill="#3b0764"
+      stroke="#fb7185"
+      strokeWidth="1.6"
+    />
+    <path d="M19 20l2.8 2.2-2.2 2.2M29 20l-2.8 2.2 2.2 2.2" stroke="#fde047" strokeWidth="2.1" strokeLinecap="round" fill="none" />
+    <path d="M18 30h12M20 30v4M24 30v5M28 30v4" stroke="#fca5a5" strokeWidth="1.8" strokeLinecap="round" />
+    <rect x="8" y="38" width="32" height="4" rx="1.5" fill="#d97706" stroke="#fde68a" strokeWidth="1" />
+  </svg>
+);
+
 const DungeonLogoSvg: React.FC<{ zoneId: ZoneId; color: string }> = ({ zoneId, color }) => {
   return (
-    <svg viewBox="0 0 48 48" className="h-11 w-11 shrink-0 rounded-lg border border-white/10 bg-[#0d1117] p-1.5">
+    <svg
+      viewBox="0 0 48 48"
+      className="h-12 w-12 shrink-0 rounded-lg border border-white/20 bg-[#0b0813]/95 p-1 shadow-[0_0_14px_rgba(0,0,0,0.65)]"
+      aria-hidden="true"
+    >
+      <circle cx="24" cy="24" r="21" fill={color} fillOpacity="0.14" stroke={color} strokeOpacity="0.45" strokeWidth="1.2" />
       {zoneId === 'dungeon_crystals' && (
         <>
-          <polygon points="24,4 35,18 28,42 20,42 13,18" fill={color} fillOpacity="0.25" stroke={color} strokeWidth="2.2" />
-          <polygon points="24,10 29,20 24,36 19,20" fill={color} />
+          <polygon points="24,4 35,14 38,31 24,43 10,31 13,14" fill={color} fillOpacity="0.28" stroke={color} strokeWidth="2" />
+          <polygon points="24,8 30,17 27,36 21,36 18,17" fill="#67e8f9" fillOpacity="0.55" stroke="#cffafe" strokeWidth="1.4" />
+          <polygon points="15,21 21,23 19,27" fill="#fef08a" />
+          <polygon points="33,21 27,23 29,27" fill="#fef08a" />
+          <path d="M18 32l3-2 3 2 3-2 3 2" stroke="#e0f2fe" strokeWidth="1.6" fill="none" />
         </>
       )}
       {zoneId === 'dungeon_underworld' && (
         <>
-          <path d="M12 10c-2 8 2 14 6 16v12h12V26c4-2 8-8 6-16-4 5-8 6-12 6s-8-1-12-6z" fill={color} fillOpacity="0.25" stroke={color} strokeWidth="2.2" />
-          <circle cx="20" cy="24" r="2.3" fill={color} />
-          <circle cx="28" cy="24" r="2.3" fill={color} />
+          <path d="M12 16l4-7 4 4 4-6 4 6 4-4 4 7H12z" fill="#fbbf24" stroke="#fef08a" strokeWidth="1.4" />
+          <path d="M14 17c-2 7 1 13 5 16v8h10v-8c4-3 7-9 5-16H14z" fill={color} fillOpacity="0.26" stroke="#e9d5ff" strokeWidth="1.8" />
+          <circle cx="19.5" cy="24.5" r="2.6" fill="#c084fc" />
+          <circle cx="28.5" cy="24.5" r="2.6" fill="#c084fc" />
+          <path d="M20 34h8M22 32v6M26 32v6" stroke="#f3e8ff" strokeWidth="1.6" strokeLinecap="round" />
         </>
       )}
       {zoneId === 'dungeon_hell' && (
         <>
-          <path d="M24 6c5 8 12 13 12 22a12 12 0 1 1-24 0c0-6 4-11 7-14 0 4 2 6 4 6-1-5 1-10 1-14z" fill={color} fillOpacity="0.3" stroke={color} strokeWidth="2.2" />
-          <circle cx="24" cy="31" r="4" fill={color} />
+          <path d="M13 8c-4 5-4 12 2 15l4-5c-3-2-4-6-3-10h-3zM35 8c4 5 4 12-2 15l-4-5c3-2 4-6 3-10h3z" fill="#fb923c" stroke="#fed7aa" strokeWidth="1.3" />
+          <path d="M14 21c0-6 5-10 10-10s10 4 10 10c0 9-4 17-10 20-6-3-10-11-10-20z" fill="#991b1b" fillOpacity="0.6" stroke={color} strokeWidth="2" />
+          <polygon points="17,22 22,25 18,26" fill="#fde047" />
+          <polygon points="31,22 26,25 30,26" fill="#fde047" />
+          <path d="M19 32l2.5 3L24 32l2.5 3L29 32" stroke="#fdba74" strokeWidth="1.8" fill="none" strokeLinecap="round" />
         </>
       )}
       {zoneId === 'dungeon_frost' && (
         <>
-          <path d="M24 6v36M8 15l32 18M40 15L8 33" stroke={color} strokeWidth="2.4" strokeLinecap="round" />
-          <polygon points="24,15 31,20 31,28 24,33 17,28 17,20" fill={color} fillOpacity="0.3" stroke={color} strokeWidth="1.8" />
+          <path d="M14 14l4-7 6 4 6-4 4 7" fill="#38bdf8" fillOpacity="0.4" stroke="#bae6fd" strokeWidth="1.6" />
+          <polygon points="24,11 35,19 32,36 24,42 16,36 13,19" fill={color} fillOpacity="0.3" stroke="#7dd3fc" strokeWidth="2" />
+          <polygon points="17,22 22,24 19,27" fill="#e0f2fe" />
+          <polygon points="31,22 26,24 29,27" fill="#e0f2fe" />
+          <path d="M24 27l-2 4h4z" fill="#bae6fd" />
+          <path d="M18 34h12" stroke="#e0f2fe" strokeWidth="2" strokeLinecap="round" />
         </>
       )}
       {zoneId === 'dungeon_forest' && (
         <>
-          <path d="M24 7c-7 7-12 14-10 22 2 6 7 9 10 9s8-3 10-9c2-8-3-15-10-22z" fill={color} fillOpacity="0.25" stroke={color} strokeWidth="2.2" />
-          <path d="M24 14v27M24 26l6-5M24 31l-6-5" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+          <path d="M9 17l7 4-2-7zM39 17l-7 4 2-7z" fill="#86efac" stroke="#16a34a" strokeWidth="1.3" />
+          <path d="M16 14c2-4 5-6 8-6s6 2 8 6v14c0 6-4 11-8 13-4-2-8-7-8-13V14z" fill={color} fillOpacity="0.28" stroke="#4ade80" strokeWidth="1.9" />
+          <path d="M18 14c3 3 9 3 12 0" stroke="#fde047" strokeWidth="1.7" fill="none" />
+          <circle cx="20.5" cy="23" r="2.2" fill="#bef264" />
+          <circle cx="27.5" cy="23" r="2.2" fill="#bef264" />
+          <circle cx="38" cy="11" r="3.4" fill="#a7f3d0" stroke="#10b981" strokeWidth="1.3" />
+          <path d="M38 15v23" stroke="#a16207" strokeWidth="2" strokeLinecap="round" />
         </>
       )}
       {zoneId === 'dungeon_biovault' && (
         <>
-          <circle cx="24" cy="24" r="16" fill={color} fillOpacity="0.18" stroke={color} strokeWidth="2.2" />
-          <circle cx="24" cy="24" r="5" fill={color} />
-          <path d="M24 8v8M11 33l7-5M37 33l-7-5" stroke={color} strokeWidth="2.5" strokeLinecap="round" />
+          <circle cx="24" cy="23" r="14" fill="#14532d" fillOpacity="0.55" stroke={color} strokeWidth="2" />
+          <path d="M16 19l5 3-4 4zM32 19l-5 3 4 4z" fill="#a3e635" />
+          <circle cx="24" cy="31" r="5" fill="#1a2e05" stroke="#bef264" strokeWidth="1.6" />
+          <circle cx="24" cy="31" r="2" fill="#84cc16" />
+          <path d="M24 9v5M11 33l4-3M37 33l-4-3" stroke="#a3e635" strokeWidth="2" strokeLinecap="round" />
         </>
       )}
       {zoneId === 'dungeon_tomb' && (
         <>
-          <path d="M24 5L11 21v20h26V21L24 5z" fill={color} fillOpacity="0.2" stroke={color} strokeWidth="2.2" />
-          <path d="M24 13v22M17 22h14" stroke={color} strokeWidth="2.6" strokeLinecap="round" />
+          <path d="M11 36L16 12c2-4 5-5 8-5s6 1 8 5l5 24h-7l-2-8H20l-2 8h-7z" fill="#b45309" fillOpacity="0.45" stroke="#fbbf24" strokeWidth="1.8" />
+          <path d="M18 16c0-4 3-6 6-6s6 2 6 6v9c0 4-3 8-6 9-3-1-6-5-6-9v-9z" fill="#292524" stroke="#fde68a" strokeWidth="1.6" />
+          <circle cx="21.5" cy="20" r="1.8" fill="#fbbf24" />
+          <circle cx="26.5" cy="20" r="1.8" fill="#fbbf24" />
+          <path d="M24 6v4M22 8h4" stroke="#fef08a" strokeWidth="1.8" strokeLinecap="round" />
         </>
       )}
       {zoneId === 'dungeon_stormfall' && (
         <>
-          <polygon points="24,5 40,24 24,43 8,24" fill={color} fillOpacity="0.18" stroke={color} strokeWidth="2.2" />
-          <path d="M26 11l-7 13h7l-4 13 9-15h-7z" fill={color} />
+          <polygon points="24,5 38,16 34,37 24,43 14,37 10,16" fill="#0f172a" stroke={color} strokeWidth="2" />
+          <path d="M27 9l-8 14h6l-4 15 11-18h-7z" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.3" />
+          <circle cx="17" cy="20" r="2" fill="#7dd3fc" />
+          <circle cx="31" cy="20" r="2" fill="#7dd3fc" />
         </>
       )}
       {zoneId === 'dungeon_void' && (
         <>
-          <circle cx="24" cy="24" r="15" fill="none" stroke={color} strokeWidth="2" strokeDasharray="4 3" />
-          <polygon points="24,8 28,20 40,24 28,28 24,40 20,28 8,24 20,20" fill={color} fillOpacity="0.4" stroke={color} strokeWidth="1.8" />
+          <circle cx="24" cy="24" r="15" fill="#1e0b36" stroke={color} strokeWidth="2" strokeDasharray="4 2.5" />
+          <path d="M11 24c4-7 9-10 13-10s9 3 13 10c-4 7-9 10-13 10s-9-3-13-10z" fill="#3b0764" stroke="#e879f9" strokeWidth="1.8" />
+          <ellipse cx="24" cy="24" rx="3.2" ry="6.5" fill="#f43f5e" stroke="#fdf4ff" strokeWidth="1.2" />
+          <path d="M13 11l4 4M35 11l-4 4M13 37l4-4M35 37l-4-4" stroke="#c084fc" strokeWidth="1.6" strokeLinecap="round" />
         </>
       )}
       {zoneId === 'dungeon_sanctuary' && (
         <>
-          <path d="M9 34l3-17 7 7 5-13 5 13 7-7 3 17H9z" fill={color} fillOpacity="0.32" stroke={color} strokeWidth="2.2" />
-          <rect x="11" y="36" width="26" height="4" rx="1.5" fill={color} />
+          <path d="M7 22c4-5 9-7 13-3M41 22c-4-5-9-7-13-3" stroke="#fde047" strokeWidth="2.2" fill="none" strokeLinecap="round" />
+          <path d="M13 16l5-6 6 5 6-5 5 6-3 17-8 6-8-6-3-17z" fill={color} fillOpacity="0.3" stroke="#fef08a" strokeWidth="2" />
+          <circle cx="24" cy="23" r="5" fill="#fbbf24" stroke="#fffbeb" strokeWidth="1.5" />
+          <path d="M24 14v18M15 23h18" stroke="#fef9c3" strokeWidth="1.6" strokeLinecap="round" />
         </>
       )}
+    </svg>
+  );
+};
+
+const EquipmentIconSvg: React.FC<{ kind: ShopBuyKind }> = ({ kind }) => (
+  <svg viewBox="0 0 48 48" className="h-11 w-11 shrink-0 rounded-lg border border-white/15 bg-[#0f141b] p-1.5" aria-hidden="true">
+    {kind === 'torch_lens' && (
+      <>
+        <polygon points="24,14 43,6 43,26" fill="#fde047" fillOpacity="0.3" />
+        <rect x="7" y="20" width="18" height="8" rx="2" fill="#64748b" stroke="#cbd5e1" strokeWidth="1.6" />
+        <polygon points="25,18 32,14 32,34 25,30" fill="#f59e0b" stroke="#fde68a" strokeWidth="1.6" />
+        <line x1="12" y1="24" x2="18" y2="24" stroke="#fef08a" strokeWidth="2" strokeLinecap="round" />
+      </>
+    )}
+    {kind === 'bandolier' && (
+      <>
+        <path d="M10 38L36 10l4 4L14 42z" fill="#78350f" stroke="#d97706" strokeWidth="1.7" />
+        {[0, 1, 2, 3].map((i) => (
+          <g key={i} transform={`translate(${14 + i * 5.2}, ${30 - i * 5.2}) rotate(-45)`}>
+            <rect x="0" y="0" width="3.5" height="9" rx="1" fill="#fbbf24" stroke="#fef08a" strokeWidth="0.9" />
+            <rect x="0.4" y="-2.5" width="2.7" height="3" rx="1" fill="#ef4444" />
+          </g>
+        ))}
+      </>
+    )}
+    {kind === 'boots' && (
+      <>
+        <path d="M14 10h12v16l10 4v7H12V10h2z" fill="#1e293b" stroke="#34d399" strokeWidth="1.8" strokeLinejoin="round" />
+        <rect x="12" y="34" width="24" height="4" rx="1" fill="#059669" />
+        <path d="M17 17h7M17 22h7" stroke="#6ee7b7" strokeWidth="1.8" strokeLinecap="round" />
+        <path d="M35 16l4-3M37 22l5-1" stroke="#34d399" strokeWidth="1.8" strokeLinecap="round" />
+      </>
+    )}
+  </svg>
+);
+
+const TrapIconSvg: React.FC<{ trapKey: 'barbedWire' | 'shockPylons' | 'mines' }> = ({ trapKey }) => (
+  <svg viewBox="0 0 48 48" className="h-11 w-11 shrink-0 rounded-lg border border-emerald-500/35 bg-[#0c1412] p-1.5" aria-hidden="true">
+    {trapKey === 'barbedWire' && (
+      <>
+        <path d="M6 28c6-12 12 12 18 0s12 12 18 0" fill="none" stroke="#94a3b8" strokeWidth="2.4" strokeLinecap="round" />
+        <path d="M6 21c6 12 12-12 18 0s12-12 18 0" fill="none" stroke="#cbd5e1" strokeWidth="2" strokeLinecap="round" />
+        <path d="M13 17l4 14M24 16v16M35 17l-4 14" stroke="#f87171" strokeWidth="1.8" strokeLinecap="round" />
+      </>
+    )}
+    {trapKey === 'shockPylons' && (
+      <>
+        <rect x="20" y="18" width="8" height="22" rx="1.5" fill="#1e293b" stroke="#38bdf8" strokeWidth="1.7" />
+        <circle cx="24" cy="13" r="5" fill="#0284c7" stroke="#bae6fd" strokeWidth="1.8" />
+        <path d="M9 14l7-2-3 6M39 14l-7-2 3 6M24 4v4" stroke="#38bdf8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <rect x="14" y="38" width="20" height="4" rx="1" fill="#475569" />
+      </>
+    )}
+    {trapKey === 'mines' && (
+      <>
+        <ellipse cx="24" cy="31" rx="15" ry="8" fill="#334155" stroke="#94a3b8" strokeWidth="1.8" />
+        <ellipse cx="24" cy="27" rx="9" ry="4" fill="#ef4444" stroke="#fca5a5" strokeWidth="1.5" />
+        <circle cx="24" cy="26" r="2.2" fill="#fef08a" />
+        <path d="M14 14l3 4M24 10v6M34 14l-3 4" stroke="#fb923c" strokeWidth="2" strokeLinecap="round" />
+      </>
+    )}
+  </svg>
+);
+
+const AmmoBenchIconSvg: React.FC<{ kind: 'ammo' | ThrowableId }> = ({ kind }) => (
+  <svg viewBox="0 0 48 48" className="h-10 w-10 shrink-0 rounded-lg border border-amber-500/35 bg-[#12161d] p-1" aria-hidden="true">
+    {kind === 'ammo' && (
+      <>
+        {[12, 20, 28].map((x) => (
+          <g key={x}>
+            <rect x={x} y="16" width="7" height="22" rx="1.2" fill="#d97706" stroke="#fde68a" strokeWidth="1.2" />
+            <path d={`M${x} 16l3.5-8 3.5 8z`} fill="#f59e0b" stroke="#fef3c7" strokeWidth="1.1" />
+          </g>
+        ))}
+      </>
+    )}
+    {kind === 'grenade' && (
+      <>
+        <rect x="20" y="9" width="8" height="5" rx="1" fill="#94a3b8" />
+        <path d="M27 11c5 0 7 4 6 9" fill="none" stroke="#cbd5e1" strokeWidth="2" strokeLinecap="round" />
+        <ellipse cx="24" cy="27" rx="10" ry="12" fill="#15803d" stroke="#86efac" strokeWidth="1.8" />
+        <path d="M15 23h18M15 30h18M24 15v24" stroke="#052e16" strokeWidth="1.6" />
+      </>
+    )}
+    {kind === 'molotov' && (
+      <>
+        <path d="M20 12h8l2 9 4 5v14H14V26l4-5z" fill="#7c2d12" fillOpacity="0.85" stroke="#fdba74" strokeWidth="1.7" />
+        <rect x="16" y="29" width="16" height="9" fill="#f97316" fillOpacity="0.7" />
+        <path d="M24 4c3 3 4 6 1 9-3-1-4-5-1-9z" fill="#fde047" stroke="#fb923c" strokeWidth="1.2" />
+      </>
+    )}
+    {kind === 'decoy' && (
+      <>
+        <rect x="19" y="16" width="10" height="24" rx="2" fill="#dc2626" stroke="#fca5a5" strokeWidth="1.6" />
+        <path d="M24 6l2.5 5 5.5-2-3 5 4 4-9-2-9 2 4-4-3-5 5.5 2z" fill="#f472b6" stroke="#fdf2f8" strokeWidth="1.1" />
+      </>
+    )}
+  </svg>
+);
+
+const SquadAvatarSvg: React.FC<{ role: string }> = ({ role }) => {
+  const lower = role.toLowerCase();
+  const accent = lower.includes('heavy')
+    ? '#f97316'
+    : lower.includes('marksman') || lower.includes('sniper')
+    ? '#a855f7'
+    : lower.includes('medic')
+    ? '#10b981'
+    : '#38bdf8';
+  return (
+    <svg viewBox="0 0 48 48" className="h-12 w-12 shrink-0 rounded-lg border border-white/15 bg-[#0e141c] p-1" aria-hidden="true">
+      <circle cx="24" cy="24" r="20" fill={accent} fillOpacity="0.16" stroke={accent} strokeOpacity="0.5" strokeWidth="1.4" />
+      <path d="M11 41c1-8 6-12 13-12s12 4 13 12" fill="#1e293b" stroke={accent} strokeWidth="1.8" />
+      <circle cx="24" cy="19" r="7.5" fill="#e2c7a8" stroke="#0f172a" strokeWidth="1.4" />
+      <path d="M15.5 18c1-5 4-8 8.5-8s7.5 3 8.5 8H15.5z" fill="#334155" stroke={accent} strokeWidth="1.5" />
+      <rect x="18" y="18" width="12" height="3.6" rx="1.2" fill={accent} fillOpacity="0.85" />
     </svg>
   );
 };
@@ -226,6 +502,10 @@ export const Modals: React.FC<ModalsProps> = ({
   onReplayTutorial,
   onDevTriggerWorldEvent,
   onDevFastForwardEvents,
+  adState,
+  adActionBusy = false,
+  onWatchRewardedSupplyDrop,
+  onOpenPrivacyConsent,
 }) => {
   const [baseTab, setBaseTab] = useState<'upgrades' | 'allies' | 'mods' | 'defenses'>('upgrades');
   const [modWeaponId, setModWeaponId] = useState<WeaponId>('pistol');
@@ -238,6 +518,8 @@ export const Modals: React.FC<ModalsProps> = ({
   const [sellQtys, setSellQtys] = useState<Partial<Record<ResourceKey, number>>>({});
   const [pendingRareSell, setPendingRareSell] = useState<{ key: ResourceKey; qty: number; coins: number } | null>(null);
   const [pendingUpgradeKey, setPendingUpgradeKey] = useState<BaseUpgradeKey | null>(null);
+  const [privacyStatusMsg, setPrivacyStatusMsg] = useState<string | null>(null);
+  const [privacyBusy, setPrivacyBusy] = useState<boolean>(false);
   const [devUnlocked, setDevUnlocked] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('dev') === '1';
@@ -313,24 +595,24 @@ export const Modals: React.FC<ModalsProps> = ({
   const isDungeonTheme = modal === 'dungeons';
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/82 p-2 sm:p-4">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-2 sm:p-4">
       <div
         className={`relative flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border text-zinc-100 ${
           isDungeonTheme
-            ? 'border-purple-500/75 bg-[#050309] shadow-[0_0_55px_rgba(147,51,234,0.38)]'
+            ? 'border-purple-400/80 bg-[#0d0719] shadow-[0_0_55px_rgba(168,85,247,0.42)]'
             : isUpgradesTheme
-            ? 'border-[#1f5c34] bg-[#050705] shadow-[0_0_45px_rgba(34,197,94,0.22)]'
-            : 'border-[#323b47] bg-[#14181e] shadow-2xl'
+            ? 'border-emerald-400/65 bg-[#121c26] shadow-[0_0_45px_rgba(34,197,94,0.24)]'
+            : 'border-[#45566c] bg-[#18212d] shadow-2xl'
         }`}
       >
         {/* Modal Header */}
         <div
           className={`flex items-center justify-between border-b px-4 py-3 sm:px-5 ${
             isDungeonTheme
-              ? 'border-purple-500/40 bg-[#0b0614]'
+              ? 'border-purple-500/45 bg-[#160b29]'
               : isUpgradesTheme
-              ? 'border-[#1b4d2b] bg-[#080d09]'
-              : 'border-[#272f3a] bg-[#191f27]'
+              ? 'border-emerald-500/35 bg-[#16262f]'
+              : 'border-[#324154] bg-[#1f2a38]'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -340,7 +622,7 @@ export const Modals: React.FC<ModalsProps> = ({
                 <img
                   src={sprites.shopCartIcon}
                   alt="Shop"
-                  className="h-7 w-7 shrink-0 rounded object-contain bg-zinc-900/60 p-0.5"
+                  className="h-7 w-7 shrink-0 rounded object-contain bg-sky-950/70 p-0.5 border border-sky-400/40"
                 />
               ) : (
                 <ShoppingBag className="h-5 w-5 shrink-0 text-sky-400" />
@@ -348,31 +630,31 @@ export const Modals: React.FC<ModalsProps> = ({
             {modal === 'base_upgrades' && (
               <Hammer className={`h-5 w-5 shrink-0 ${isUpgradesTheme ? 'text-emerald-400' : 'text-amber-400'}`} />
             )}
-            {modal === 'dungeons' && <Compass className="h-5 w-5 shrink-0 text-purple-400" />}
+            {modal === 'dungeons' && <DungeonsCrestSvg className="h-7 w-7 shrink-0" />}
             {modal === 'quests' && <Sparkles className="h-5 w-5 shrink-0 text-amber-400" />}
-            {modal === 'settings' && <Wrench className="h-5 w-5 shrink-0 text-zinc-300" />}
+            {modal === 'settings' && <Wrench className="h-5 w-5 shrink-0 text-sky-300" />}
             <h2
               onClick={handleSettingsHeaderTap}
               className={`truncate text-sm sm:text-base font-bold uppercase tracking-wider select-none ${
                 isDungeonTheme
-                  ? 'text-red-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.55)]'
+                  ? 'bg-gradient-to-r from-amber-300 via-rose-400 to-purple-300 bg-clip-text text-transparent font-black tracking-[0.16em] drop-shadow-[0_0_10px_rgba(244,63,94,0.65)]'
                   : isUpgradesTheme
-                  ? 'text-emerald-300 drop-shadow-[0_0_8px_rgba(52,211,153,0.55)]'
-                  : 'text-zinc-100'
+                  ? 'text-emerald-300 drop-shadow-[0_0_8px_rgba(52,211,153,0.45)]'
+                  : 'text-zinc-50'
               }`}
             >
               {modal === 'inventory' && 'Backpack, Loadout & Sell Station'}
               {modal === 'shop' && `Online Survival Shop · Terminal Lv ${hud.baseUpgrades.shop}`}
               {modal === 'base_upgrades' && 'Survival Base & Upgrades'}
-              {modal === 'dungeons' && '10-Dungeon Rift Gate'}
+              {modal === 'dungeons' && 'DUNGEONS'}
               {modal === 'quests' && 'Campaign Missions & Bounties'}
               {modal === 'settings' && 'Game Settings & Optimization'}
             </h2>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <div className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-[#12161b] px-2.5 py-1 text-xs font-bold text-amber-400 tabular-nums">
-              <Coins className="h-3.5 w-3.5" />
+            <div className="flex items-center gap-1.5 rounded-lg border border-amber-400/55 bg-[#131a23] px-2.5 py-1 text-xs font-black text-amber-300 tabular-nums">
+              <Coins className="h-3.5 w-3.5 text-amber-400" />
               <span>{hud.coins.toLocaleString()}</span>
             </div>
             <button
@@ -383,7 +665,7 @@ export const Modals: React.FC<ModalsProps> = ({
                 setPendingUpgradeKey(null);
                 onClose();
               }}
-              className="rounded-md border border-[#323b47] bg-[#1d242d] p-1.5 text-zinc-300 hover:border-amber-400 hover:text-white"
+              className="rounded-lg border border-[#445468] bg-[#222d3c] p-1.5 text-zinc-200 hover:border-amber-400 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -438,14 +720,19 @@ export const Modals: React.FC<ModalsProps> = ({
                       return (
                         <div
                           key={key}
-                          className="flex flex-col justify-between rounded-lg border bg-[#181d24] p-3"
-                          style={{ borderColor: owned > 0 ? meta.border : '#262d37' }}
+                          className="flex flex-col justify-between rounded-xl border p-3 shadow-md"
+                          style={{
+                            borderColor: owned > 0 ? meta.border : '#354254',
+                            background: owned > 0
+                              ? `linear-gradient(155deg, ${meta.color}1c 0%, #1c2633 65%)`
+                              : '#1b2430',
+                          }}
                         >
                           <div>
                             <div className="flex items-start gap-2.5">
                               <div
-                                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#101419] p-1"
-                                style={{ boxShadow: owned > 0 ? `inset 0 0 10px ${def.colorHex}25` : undefined }}
+                                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-[#121a24] p-1"
+                                style={{ boxShadow: owned > 0 ? `inset 0 0 12px ${def.colorHex}33` : undefined }}
                               >
                                 {shelfImg ? (
                                   <img src={shelfImg} alt={def.name} className="max-h-full max-w-full object-contain rounded" />
@@ -455,7 +742,7 @@ export const Modals: React.FC<ModalsProps> = ({
                               </div>
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-1">
-                                  <span className="truncate text-xs font-bold text-zinc-100">{def.name}</span>
+                                  <span className="truncate text-xs font-bold text-zinc-50">{def.name}</span>
                                   <span
                                     className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase"
                                     style={{ color: meta.color, backgroundColor: meta.bg }}
@@ -464,21 +751,21 @@ export const Modals: React.FC<ModalsProps> = ({
                                   </span>
                                 </div>
                                 <div className="mt-0.5 flex items-center justify-between text-[11px] tabular-nums">
-                                  <span className="text-zinc-400">Owned: <strong className="text-zinc-100">{owned}</strong></span>
-                                  <span className="text-amber-400 font-semibold">{unitPrice}c each</span>
+                                  <span className="text-zinc-300">Owned: <strong className="text-white">{owned}</strong></span>
+                                  <span className="text-amber-300 font-bold">{unitPrice}c each</span>
                                 </div>
                               </div>
                             </div>
-                            <p className="mt-1.5 text-[11px] text-zinc-400 leading-snug">{def.description}</p>
+                            <p className="mt-1.5 text-[11px] text-zinc-300 leading-snug">{def.description}</p>
                           </div>
 
-                          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#262e39] pt-2">
+                          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2">
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
                                 disabled={owned <= 0 || qty <= 1}
                                 onClick={() => setSellQtys((p) => ({ ...p, [key]: Math.max(1, qty - 1) }))}
-                                className="flex h-7 w-7 items-center justify-center rounded border border-[#323b47] bg-[#12161b] text-zinc-300 disabled:opacity-40"
+                                className="flex h-7 w-7 items-center justify-center rounded border border-[#425266] bg-[#131b24] text-zinc-200 disabled:opacity-40"
                               >
                                 <Minus className="h-3 w-3" />
                               </button>
@@ -487,7 +774,7 @@ export const Modals: React.FC<ModalsProps> = ({
                                 type="button"
                                 disabled={owned <= 0 || qty >= owned}
                                 onClick={() => setSellQtys((p) => ({ ...p, [key]: Math.min(owned, qty + 1) }))}
-                                className="flex h-7 w-7 items-center justify-center rounded border border-[#323b47] bg-[#12161b] text-zinc-300 disabled:opacity-40"
+                                className="flex h-7 w-7 items-center justify-center rounded border border-[#425266] bg-[#131b24] text-zinc-200 disabled:opacity-40"
                               >
                                 <Plus className="h-3 w-3" />
                               </button>
@@ -495,7 +782,7 @@ export const Modals: React.FC<ModalsProps> = ({
                                 type="button"
                                 disabled={owned <= 0}
                                 onClick={() => setSellQtys((p) => ({ ...p, [key]: owned }))}
-                                className="rounded border border-[#323b47] bg-[#12161b] px-1.5 py-1 text-[10px] font-bold text-zinc-300 hover:border-amber-400 disabled:opacity-40"
+                                className="rounded border border-[#425266] bg-[#131b24] px-1.5 py-1 text-[10px] font-bold text-zinc-200 hover:border-amber-400 disabled:opacity-40"
                               >
                                 Max
                               </button>
@@ -505,7 +792,7 @@ export const Modals: React.FC<ModalsProps> = ({
                               type="button"
                               disabled={owned <= 0}
                               onClick={() => handleRequestSell(key, qty)}
-                              className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-zinc-950 hover:bg-amber-400 disabled:bg-zinc-700 disabled:text-zinc-400"
+                              className="flex items-center gap-1 rounded-md bg-gradient-to-r from-amber-400 to-yellow-400 px-2.5 py-1 text-[11px] font-black text-zinc-950 hover:brightness-110 disabled:bg-none disabled:bg-zinc-700 disabled:text-zinc-400"
                             >
                               {sprites.woodIcons.sellDollar ? (
                                 <img src={sprites.woodIcons.sellDollar} alt="" className="h-3.5 w-3.5 object-contain" />
@@ -533,26 +820,31 @@ export const Modals: React.FC<ModalsProps> = ({
                     return (
                       <div
                         key={wId}
-                        className="flex flex-col justify-between rounded-lg border bg-[#181d24] p-3"
-                        style={{ borderColor: equipped ? '#f59e0b' : meta.border }}
+                        className="flex flex-col justify-between rounded-xl border p-3 shadow-md"
+                        style={{
+                          borderColor: equipped ? '#fbbf24' : meta.border,
+                          background: `linear-gradient(155deg, ${meta.color}1e 0%, #1c2633 70%)`,
+                        }}
                       >
                         <div>
-                          <div className="mb-2 flex h-20 items-center justify-center rounded-md bg-[#101318] p-2">
+                          <div
+                            className="mb-2 flex h-24 items-center justify-center rounded-lg border border-white/10 p-2"
+                            style={{
+                              background: `radial-gradient(circle at 50% 50%, ${meta.color}2b, #121923 85%)`,
+                            }}
+                          >
                             {thumb.src ? (
                               <img
                                 src={thumb.src}
                                 alt={w.name}
-                                referrerPolicy="no-referrer"
-                                className={`max-h-full max-w-full object-contain ${
-                                  thumb.isGeneratedSheetFallback ? 'rounded mix-blend-lighten' : ''
-                                }`}
+                                className="h-full w-full object-contain"
                               />
                             ) : (
-                              <span className="text-xs text-zinc-500">{w.category.toUpperCase()}</span>
+                              <span className="text-xs text-zinc-400">{w.category.toUpperCase()}</span>
                             )}
                           </div>
                           <div className="flex items-center justify-between gap-1">
-                            <span className="truncate text-sm font-bold text-zinc-100">{w.name}</span>
+                            <span className="truncate text-sm font-bold text-zinc-50">{w.name}</span>
                             <span
                               className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase"
                               style={{ color: meta.color, backgroundColor: meta.bg }}
@@ -560,17 +852,17 @@ export const Modals: React.FC<ModalsProps> = ({
                               {meta.label}
                             </span>
                           </div>
-                          <p className="mt-1 text-[11px] text-zinc-400">{w.description}</p>
+                          <p className="mt-1 text-[11px] text-zinc-300">{w.description}</p>
                         </div>
-                        <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#28303b] pt-2 text-xs">
-                          <span className="tabular-nums text-[11px] text-zinc-300">
+                        <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/10 pt-2 text-xs">
+                          <span className="tabular-nums text-[11px] font-semibold text-zinc-200">
                             DMG {w.damage}{w.pellets > 1 ? `×${w.pellets}` : ''} · {w.fireRate}/s
                           </span>
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => setInspectedWeapon(w)}
-                              className="rounded border border-[#323b47] bg-[#12161b] p-1.5 text-zinc-300 hover:border-sky-400"
+                              className="rounded border border-sky-400/50 bg-sky-500/15 p-1.5 text-sky-200 hover:border-sky-300"
                               title="Inspect Gun"
                             >
                               <Eye className="h-3.5 w-3.5" />
@@ -578,10 +870,10 @@ export const Modals: React.FC<ModalsProps> = ({
                             <button
                               type="button"
                               onClick={() => onEquipWeapon(wId)}
-                              className={`rounded px-3 py-1 font-bold ${
+                              className={`rounded-md px-3 py-1 font-bold ${
                                 equipped
-                                  ? 'bg-amber-500 text-zinc-950'
-                                  : 'bg-[#262f3b] text-zinc-200 hover:bg-amber-500 hover:text-zinc-950'
+                                  ? 'bg-gradient-to-r from-amber-400 to-yellow-400 text-zinc-950'
+                                  : 'bg-[#2a3849] text-zinc-100 hover:bg-amber-400 hover:text-zinc-950'
                               }`}
                             >
                               {equipped ? 'Equipped' : 'Equip'}
@@ -874,22 +1166,24 @@ export const Modals: React.FC<ModalsProps> = ({
                       return (
                         <div
                           key={w.id}
-                          className="flex flex-col justify-between rounded-lg border bg-[#181d24] p-3"
-                          style={{ borderColor: meta.border }}
+                          className="flex flex-col justify-between rounded-xl border p-3 shadow-md"
+                          style={{
+                            borderColor: meta.border,
+                            background: `linear-gradient(155deg, ${meta.color}1e 0%, #1c2633 70%)`,
+                          }}
                         >
                           <div>
                             <div
-                              className="mb-2 flex h-20 items-center justify-center rounded-md p-2"
-                              style={{ backgroundColor: meta.bg }}
+                              className="mb-2 flex h-24 items-center justify-center rounded-lg border border-white/10 p-2"
+                              style={{
+                                background: `radial-gradient(circle at 50% 50%, ${meta.color}2d, #121a24 85%)`,
+                              }}
                             >
                               {thumb.src ? (
                                 <img
                                   src={thumb.src}
                                   alt={w.name}
-                                  referrerPolicy="no-referrer"
-                                  className={`max-h-full max-w-full object-contain ${
-                                    thumb.isGeneratedSheetFallback ? 'rounded mix-blend-lighten' : ''
-                                  }`}
+                                  className="h-full w-full object-contain"
                                 />
                               ) : (
                                 <span className="text-xs font-bold uppercase" style={{ color: meta.color }}>
@@ -898,7 +1192,7 @@ export const Modals: React.FC<ModalsProps> = ({
                               )}
                             </div>
                             <div className="flex items-center justify-between gap-1">
-                              <span className="truncate text-sm font-bold text-zinc-100">{w.name}</span>
+                              <span className="truncate text-sm font-bold text-zinc-50">{w.name}</span>
                               <span
                                 className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase"
                                 style={{ color: meta.color, backgroundColor: meta.bg }}
@@ -906,10 +1200,10 @@ export const Modals: React.FC<ModalsProps> = ({
                                 {meta.label}
                               </span>
                             </div>
-                            <div className="mt-1 text-[11px] text-zinc-300 tabular-nums">
+                            <div className="mt-1 text-[11px] font-medium text-zinc-200 tabular-nums">
                               DMG {w.damage}{w.pellets > 1 ? `×${w.pellets}` : ''} · Rate {w.fireRate}/s · Mag {w.magSize}
                             </div>
-                            <div className="text-[10px] text-zinc-400 tabular-nums">
+                            <div className="text-[10px] text-zinc-300 tabular-nums">
                               Range {w.range}m · Req Lv {w.minPlayerLevel} · Terminal Lv {w.minShopLevel}
                             </div>
                           </div>
@@ -918,7 +1212,7 @@ export const Modals: React.FC<ModalsProps> = ({
                             <button
                               type="button"
                               onClick={() => setInspectedWeapon(w)}
-                              className="flex items-center gap-1 rounded border border-[#323b47] bg-[#12161b] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 hover:border-sky-400"
+                              className="flex items-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/15 px-2.5 py-1.5 text-[11px] font-bold text-sky-200 hover:border-sky-300"
                             >
                               <Eye className="h-3.5 w-3.5" />
                               <span>Inspect</span>
@@ -928,21 +1222,21 @@ export const Modals: React.FC<ModalsProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onEquipWeapon(w.id)}
-                                className={`flex flex-1 items-center justify-center gap-1 rounded py-1.5 text-xs font-bold ${
+                                className={`flex flex-1 items-center justify-center gap-1 rounded-md py-1.5 text-xs font-bold ${
                                   hud.equippedWeapon === w.id
-                                    ? 'bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-[#262f3b] text-zinc-100 hover:bg-amber-500 hover:text-zinc-950'
+                                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50'
+                                    : 'bg-[#2a3849] text-zinc-100 hover:bg-amber-400 hover:text-zinc-950'
                                 }`}
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                                 <span>{hud.equippedWeapon === w.id ? 'Equipped' : 'Equip'}</span>
                               </button>
                             ) : lockedShop ? (
-                              <div className="flex-1 rounded bg-[#22181c] py-1.5 text-center text-[10px] font-bold text-red-400">
+                              <div className="flex-1 rounded-md bg-rose-950/75 border border-rose-500/40 py-1.5 text-center text-[10px] font-bold text-rose-300">
                                 Req Shop Lv {w.minShopLevel}
                               </div>
                             ) : lockedLevel ? (
-                              <div className="flex-1 rounded bg-[#22181c] py-1.5 text-center text-[10px] font-bold text-red-400">
+                              <div className="flex-1 rounded-md bg-rose-950/75 border border-rose-500/40 py-1.5 text-center text-[10px] font-bold text-rose-300">
                                 Req Player Lv {w.minPlayerLevel}
                               </div>
                             ) : (
@@ -950,7 +1244,7 @@ export const Modals: React.FC<ModalsProps> = ({
                                 type="button"
                                 disabled={!afford}
                                 onClick={() => onBuyShop('weapon', w.id)}
-                                className="flex flex-1 items-center justify-center gap-1 rounded bg-sky-500 py-1.5 text-xs font-bold text-zinc-950 hover:bg-sky-400 disabled:bg-zinc-700 disabled:text-zinc-400"
+                                className="flex flex-1 items-center justify-center gap-1 rounded-md bg-gradient-to-r from-sky-400 to-cyan-300 py-1.5 text-xs font-black text-zinc-950 hover:brightness-110 disabled:bg-none disabled:bg-zinc-700 disabled:text-zinc-400"
                               >
                                 <Coins className="h-3.5 w-3.5" />
                                 <span>{cost.toLocaleString()}</span>
@@ -1155,54 +1449,87 @@ export const Modals: React.FC<ModalsProps> = ({
 
               {/* Tab 4: Medical Supplies */}
               {shopTab === 'medical' && (
-                <div className="grid gap-2.5 sm:grid-cols-3">
-                  {[
-                    {
-                      kind: 'medkit' as ShopBuyKind,
-                      name: 'Field Medical Kit (+1)',
-                      desc: 'Portable trauma pack for instant mid-combat healing.',
-                      cost: priceOf(60),
-                      img: sprites.shelfItems.heart,
-                    },
-                    {
-                      kind: 'medkit_pack' as ShopBuyKind,
-                      name: 'Trauma Medkit Bundle (+3)',
-                      desc: 'Three discounted trauma kits for multi-wave dungeon clears.',
-                      cost: priceOf(160),
-                      img: sprites.shelfItems.heart,
-                    },
-                    {
-                      kind: 'adrenaline' as ShopBuyKind,
-                      name: 'Adrenaline Injector (+1)',
-                      desc: 'Grants +30% Move Speed, full stamina & +25% Weapon Damage for 15s.',
-                      cost: priceOf(140),
-                      img: sprites.shelfItems.redPotion,
-                    },
-                  ].map((s) => {
-                    const afford = hud.coins >= s.cost;
-                    return (
-                      <div key={s.kind} className="flex flex-col justify-between rounded-lg border border-[#2a323d] bg-[#181d24] p-3">
-                        <div className="flex items-start gap-2.5">
-                          {s.img && (
-                            <img src={s.img} alt={s.name} className="h-11 w-11 shrink-0 rounded object-contain bg-[#101419] p-1" />
-                          )}
-                          <div>
-                            <div className="font-bold text-zinc-100 text-sm">{s.name}</div>
-                            <p className="mt-1 text-xs text-zinc-400">{s.desc}</p>
+                <div className="space-y-3">
+                  <div className="grid gap-2.5 sm:grid-cols-3">
+                    {[
+                      {
+                        kind: 'medkit' as ShopBuyKind,
+                        name: 'Field Medical Kit (+1)',
+                        desc: 'Portable trauma pack for instant mid-combat healing.',
+                        cost: priceOf(60),
+                        img: sprites.shelfItems.heart,
+                      },
+                      {
+                        kind: 'medkit_pack' as ShopBuyKind,
+                        name: 'Trauma Medkit Bundle (+3)',
+                        desc: 'Three discounted trauma kits for multi-wave dungeon clears.',
+                        cost: priceOf(160),
+                        img: sprites.shelfItems.heart,
+                      },
+                      {
+                        kind: 'adrenaline' as ShopBuyKind,
+                        name: 'Adrenaline Injector (+1)',
+                        desc: 'Grants +30% Move Speed, full stamina & +25% Weapon Damage for 15s.',
+                        cost: priceOf(140),
+                        img: sprites.shelfItems.redPotion,
+                      },
+                    ].map((s) => {
+                      const afford = hud.coins >= s.cost;
+                      return (
+                        <div key={s.kind} className="flex flex-col justify-between rounded-lg border border-[#2a323d] bg-[#181d24] p-3">
+                          <div className="flex items-start gap-2.5">
+                            {s.img && (
+                              <img src={s.img} alt={s.name} className="h-11 w-11 shrink-0 rounded object-contain bg-[#101419] p-1" />
+                            )}
+                            <div>
+                              <div className="font-bold text-zinc-100 text-sm">{s.name}</div>
+                              <p className="mt-1 text-xs text-zinc-400">{s.desc}</p>
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            disabled={!afford}
+                            onClick={() => onBuyShop(s.kind)}
+                            className="mt-3 flex items-center justify-center gap-1.5 rounded bg-emerald-500 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-emerald-400 disabled:bg-zinc-700 disabled:text-zinc-400"
+                          >
+                            <Coins className="h-3.5 w-3.5" />
+                            <span>Buy · {s.cost}</span>
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          disabled={!afford}
-                          onClick={() => onBuyShop(s.kind)}
-                          className="mt-3 flex items-center justify-center gap-1.5 rounded bg-emerald-500 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-emerald-400 disabled:bg-zinc-700 disabled:text-zinc-400"
-                        >
-                          <Coins className="h-3.5 w-3.5" />
-                          <span>Buy · {s.cost}</span>
-                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {adState?.isNativeAndroid && adState.canRequestAds && onWatchRewardedSupplyDrop && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/45 bg-[#12211c] p-3.5">
+                      <div>
+                        <div className="text-sm font-bold text-emerald-300">
+                          Emergency Supply Drop (+60 Ammo &amp; +1 Medkit)
+                        </div>
+                        <div className="text-xs text-zinc-300">
+                          Optional supply drop delivered after watching a short video ad.
+                        </div>
                       </div>
-                    );
-                  })}
+                      <button
+                        type="button"
+                        disabled={
+                          adActionBusy ||
+                          !adState.rewardedReady ||
+                          adState.supplyDropCooldownSec > 0
+                        }
+                        onClick={() => void onWatchRewardedSupplyDrop()}
+                        className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-black uppercase tracking-wider text-zinc-950 hover:bg-emerald-400 disabled:bg-zinc-700 disabled:text-zinc-400"
+                      >
+                        {adState.supplyDropCooldownSec > 0
+                          ? `Cooldown ${adState.supplyDropCooldownSec}s`
+                          : adActionBusy
+                          ? 'Loading Ad...'
+                          : !adState.rewardedReady
+                          ? 'Preparing Ad...'
+                          : 'Watch Ad · Claim Free'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1237,14 +1564,17 @@ export const Modals: React.FC<ModalsProps> = ({
                     const afford = !maxed && hud.coins >= cost;
                     return (
                       <div key={eq.kind} className="flex flex-col justify-between rounded-lg border border-[#2a323d] bg-[#181d24] p-3">
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-zinc-100 text-sm">{eq.name}</span>
-                            <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300 tabular-nums">
-                              Lv {eq.lv}/3
-                            </span>
+                        <div className="flex items-start gap-2.5">
+                          <EquipmentIconSvg kind={eq.kind} />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-zinc-100 text-sm">{eq.name}</span>
+                              <span className="shrink-0 rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300 tabular-nums">
+                                Lv {eq.lv}/3
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-zinc-400">{eq.desc}</p>
                           </div>
-                          <p className="mt-1 text-xs text-zinc-400">{eq.desc}</p>
                         </div>
                         <button
                           type="button"
@@ -1368,35 +1698,17 @@ export const Modals: React.FC<ModalsProps> = ({
               </div>
 
               {baseTab === 'upgrades' && (
-                <div className="relative overflow-hidden rounded-xl border border-[#194a29] bg-[#040604] p-3 sm:p-4">
-                  {/* Subtle Floating Green Ambient Particles */}
-                  <div className="pointer-events-none absolute inset-0 overflow-hidden">
-                    {[
-                      { left: '8%', top: '76%', delay: '0s', size: 'h-1.5 w-1.5' },
-                      { left: '24%', top: '84%', delay: '1.1s', size: 'h-2 w-2' },
-                      { left: '46%', top: '72%', delay: '2.3s', size: 'h-1.5 w-1.5' },
-                      { left: '68%', top: '88%', delay: '0.6s', size: 'h-2 w-2' },
-                      { left: '86%', top: '79%', delay: '1.8s', size: 'h-1.5 w-1.5' },
-                      { left: '92%', top: '42%', delay: '2.9s', size: 'h-1.5 w-1.5' },
-                    ].map((p, idx) => (
-                      <span
-                        key={idx}
-                        className={`ambient-particle absolute rounded-full bg-emerald-400/60 shadow-[0_0_8px_rgba(52,211,153,0.85)] ${p.size}`}
-                        style={{ left: p.left, top: p.top, animationDelay: p.delay }}
-                      />
-                    ))}
-                  </div>
-
+                <div className="relative overflow-hidden rounded-xl border border-emerald-500/40 bg-[#14202b] p-3 sm:p-4">
                   {/* Resource Strip & Construction Header */}
-                  <div className="relative z-10 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1f5c34] bg-[#080e09] px-3 py-2 text-xs tabular-nums">
-                    <span className="font-bold text-emerald-300 drop-shadow-[0_0_6px_rgba(52,211,153,0.45)]">
-                      Fortify Your Compound · Select any structure to inspect &amp; confirm construction
+                  <div className="relative z-10 mb-3.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-400/35 bg-[#1a2936] px-3 py-2 text-xs tabular-nums shadow">
+                    <span className="font-bold text-emerald-300">
+                      Fortify Your Compound · Color-coded Survival, Trade, Tech &amp; Defense Modules
                     </span>
                     <div className="flex flex-wrap items-center gap-2.5 font-bold text-[11px]">
-                      <span className="text-amber-300">Coins: {hud.coins.toLocaleString()}</span>
-                      <span className="text-zinc-300">Scrap: {hud.inventory.resources.scrap}</span>
-                      <span className="text-emerald-300">Wood: {hud.inventory.resources.wood}</span>
-                      <span className="text-sky-300">Mana Crystals: {hud.inventory.resources.manaCrystals}</span>
+                      <span className="rounded bg-amber-500/15 px-2 py-0.5 text-amber-300">Coins: {hud.coins.toLocaleString()}</span>
+                      <span className="rounded bg-slate-500/20 px-2 py-0.5 text-slate-200">Scrap: {hud.inventory.resources.scrap}</span>
+                      <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">Wood: {hud.inventory.resources.wood}</span>
+                      <span className="rounded bg-sky-500/15 px-2 py-0.5 text-sky-300">Mana Crystals: {hud.inventory.resources.manaCrystals}</span>
                     </div>
                   </div>
 
@@ -1413,52 +1725,80 @@ export const Modals: React.FC<ModalsProps> = ({
                         !nextTier?.manaCrystals || hud.inventory.resources.manaCrystals >= nextTier.manaCrystals;
                       const canAfford = Boolean(nextTier && hasCoins && hasScrap && hasWood && hasMana);
                       const imgSrc = UPGRADE_IMAGES[def.key];
+                      const theme = UPGRADE_CARD_THEMES[def.key];
 
                       return (
                         <div
                           key={def.key}
-                          className="wood-grain-card flex flex-col justify-between overflow-hidden rounded-xl border-2 border-[#1f5c34] shadow-[0_0_22px_rgba(22,163,74,0.16)] transition-transform duration-150 hover:border-emerald-400/80"
+                          className="flex flex-col justify-between overflow-hidden rounded-xl border-2 shadow-lg transition-transform duration-150 hover:scale-[1.01]"
+                          style={{
+                            borderColor: theme.border,
+                            background: theme.surfaceBg,
+                          }}
                         >
                           <div>
-                            {/* Module Illustration Header */}
-                            <div className="relative h-28 w-full overflow-hidden border-b border-[#1f5c34] bg-[#0a0f0a]">
+                            {/* Bright Module Illustration Header */}
+                            <div className="relative h-28 w-full overflow-hidden border-b border-white/15 bg-[#121a24]">
                               <img
                                 src={imgSrc}
                                 alt={def.name}
-                                className="h-full w-full object-cover opacity-90"
+                                className="h-full w-full object-cover brightness-115 contrast-105 saturate-115"
                               />
-                              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#140d08] via-transparent to-black/35" />
-                              <span className="absolute right-2 top-2 rounded border border-emerald-400/60 bg-[#050b06]/90 px-2 py-0.5 text-[10px] font-black text-emerald-300 tabular-nums shadow">
+                              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#16212c]/90 via-transparent to-black/20" />
+                              <span
+                                className="absolute left-2 top-2 rounded-md border border-white/20 bg-black/65 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-zinc-100"
+                              >
+                                {theme.category}
+                              </span>
+                              <span
+                                className={`absolute right-2 top-2 rounded-md border px-2 py-0.5 text-[10px] font-black tabular-nums shadow ${theme.badgeCls}`}
+                              >
                                 LV {lv} / {def.maxLevel}
                               </span>
                             </div>
 
                             <div className="p-3">
-                              <h3 className="text-sm font-black tracking-wide text-emerald-300 drop-shadow-[0_0_8px_rgba(52,211,153,0.5)]">
-                                {def.name}
-                              </h3>
-                              <p className="mt-1 text-[11px] leading-snug text-zinc-300">{def.description}</p>
+                              <div className="flex items-center justify-between gap-2">
+                                <h3 className={`text-sm font-black tracking-wide ${theme.titleCls}`}>
+                                  {def.name}
+                                </h3>
+                                {/* Tier Progress Pips */}
+                                <div className="flex items-center gap-1">
+                                  {Array.from({ length: def.maxLevel }).map((_, i) => (
+                                    <span
+                                      key={i}
+                                      className={`h-2 w-4 rounded-full ${
+                                        i < lv ? theme.pipActive : 'bg-white/15'
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                              </div>
+                              <p className="mt-1 text-[11px] leading-snug text-zinc-200">{def.description}</p>
 
                               {/* Current vs Next Comparison */}
-                              <div className="mt-2 rounded-md border border-[#2d241b] bg-[#0b0e0a]/90 p-2 text-[11px]">
+                              <div className="mt-2 rounded-lg border border-white/10 bg-[#101821]/85 p-2 text-[11px]">
                                 <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                                   Current Status
                                 </div>
-                                <div className="text-emerald-200">
+                                <div className="font-medium text-zinc-100">
                                   {currentTier ? `Lv ${lv}: ${currentTier.effect}` : 'Not constructed yet (Lv 0)'}
                                 </div>
                               </div>
 
                               {nextTier && (
-                                <div className="mt-2 rounded-md border border-emerald-500/40 bg-[#071109]/95 p-2 text-[11px]">
-                                  <div className="font-bold text-emerald-300">
+                                <div
+                                  className="mt-2 rounded-lg border bg-[#0f1720]/90 p-2 text-[11px]"
+                                  style={{ borderColor: `${theme.border}66` }}
+                                >
+                                  <div className={`font-bold ${theme.titleCls}`}>
                                     Next · Lv {lv + 1}: {nextTier.title}
                                   </div>
                                   <div className="mt-0.5 text-zinc-200">{nextTier.effect}</div>
                                   <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] font-bold tabular-nums">
                                     <span
                                       className={`rounded px-1.5 py-0.5 ${
-                                        hasCoins ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
+                                        hasCoins ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
                                       }`}
                                     >
                                       Coins {hud.coins}/{nextTier.coins}
@@ -1466,7 +1806,7 @@ export const Modals: React.FC<ModalsProps> = ({
                                     {nextTier.scrap > 0 && (
                                       <span
                                         className={`rounded px-1.5 py-0.5 ${
-                                          hasScrap ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
+                                          hasScrap ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
                                         }`}
                                       >
                                         Scrap {hud.inventory.resources.scrap}/{nextTier.scrap}
@@ -1475,7 +1815,7 @@ export const Modals: React.FC<ModalsProps> = ({
                                     {nextTier.wood > 0 && (
                                       <span
                                         className={`rounded px-1.5 py-0.5 ${
-                                          hasWood ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
+                                          hasWood ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
                                         }`}
                                       >
                                         Wood {hud.inventory.resources.wood}/{nextTier.wood}
@@ -1484,7 +1824,7 @@ export const Modals: React.FC<ModalsProps> = ({
                                     {nextTier.manaCrystals && (
                                       <span
                                         className={`rounded px-1.5 py-0.5 ${
-                                          hasMana ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
+                                          hasMana ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
                                         }`}
                                       >
                                         Mana {hud.inventory.resources.manaCrystals}/{nextTier.manaCrystals}
@@ -1501,7 +1841,7 @@ export const Modals: React.FC<ModalsProps> = ({
                               type="button"
                               disabled={maxed || !canAfford}
                               onClick={() => setPendingUpgradeKey(def.key)}
-                              className="w-full rounded-md bg-gradient-to-r from-emerald-600 via-green-500 to-emerald-400 py-2 text-xs font-black uppercase tracking-wider text-zinc-950 shadow-[0_0_16px_rgba(34,197,94,0.45)] hover:brightness-110 disabled:bg-none disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none"
+                              className={`w-full rounded-lg bg-gradient-to-r py-2 text-xs font-black uppercase tracking-wider hover:brightness-110 disabled:bg-none disabled:bg-zinc-700 disabled:text-zinc-400 disabled:shadow-none ${theme.btnCls}`}
                             >
                               {maxed ? 'MAX LEVEL' : canAfford ? `Upgrade to Lv ${lv + 1}` : 'Insufficient Resources'}
                             </button>
@@ -1522,13 +1862,14 @@ export const Modals: React.FC<ModalsProps> = ({
                   mag: 'none' as const,
                   ammo: 'standard' as const,
                 };
+                const selectedThumb = selectedGun ? resolveWeaponThumb(selectedGun, sprites.weapons) : null;
                 return (
                   <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2a323d] bg-[#181d24] px-3 py-2 text-xs">
-                      <span className="text-zinc-300">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-400/35 bg-[#1b2735] px-3 py-2 text-xs">
+                      <span className="text-zinc-200">
                         Select an owned firearm to attach Barrel, Magazine, and Special Ammo modifications.
                         {workshopLevel > 0 && (
-                          <strong className="ml-1.5 text-emerald-400">
+                          <strong className="ml-1.5 text-emerald-300">
                             (Workshop Lv {workshopLevel}: -{Math.round((1 - workshopDisc) * 100)}% Cost)
                           </strong>
                         )}
@@ -1538,7 +1879,12 @@ export const Modals: React.FC<ModalsProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedGun && selectedThumb?.src && (
+                        <div className="flex h-12 w-24 items-center justify-center rounded-lg border border-white/15 bg-[#131b24] p-1.5">
+                          <img src={selectedThumb.src} alt={selectedGun.name} className="h-full w-full object-contain" />
+                        </div>
+                      )}
                       {ownedGuns.map((wId) => {
                         const gun = WEAPONS[wId];
                         if (!gun) return null;
@@ -1550,8 +1896,8 @@ export const Modals: React.FC<ModalsProps> = ({
                             onClick={() => setModWeaponId(wId)}
                             className={`rounded-md border px-3 py-1.5 text-xs font-bold ${
                               active
-                                ? 'border-amber-400 bg-amber-500 text-zinc-950'
-                                : 'border-[#2f3846] bg-[#181d24] text-zinc-200 hover:border-amber-400/60'
+                                ? 'border-amber-400 bg-amber-400 text-zinc-950'
+                                : 'border-[#3b4a5d] bg-[#1e2937] text-zinc-200 hover:border-amber-400/60'
                             }`}
                           >
                             {gun.name}
@@ -1649,13 +1995,18 @@ export const Modals: React.FC<ModalsProps> = ({
                         return (
                           <div key={t.key} className="flex flex-col justify-between rounded-lg border border-[#2d3642] bg-[#181d24] p-3">
                             <div>
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="text-sm font-bold text-zinc-100">{t.name}</span>
-                                <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold tabular-nums text-emerald-300">
-                                  {count} / {t.maxCount}
-                                </span>
+                              <div className="flex items-start gap-2.5">
+                                <TrapIconSvg trapKey={t.key} />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="text-sm font-bold text-zinc-100">{t.name}</span>
+                                    <span className="shrink-0 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold tabular-nums text-emerald-300">
+                                      {count} / {t.maxCount}
+                                    </span>
+                                  </div>
+                                  <p className="mt-1 text-xs text-zinc-400">{t.effect}</p>
+                                </div>
                               </div>
-                              <p className="mt-1 text-xs text-zinc-400">{t.effect}</p>
                               <div className="mt-2 flex flex-wrap gap-2 text-[11px] font-semibold text-amber-300 tabular-nums">
                                 <span>{coinCost}c</span>
                                 <span>· {scrapCost} Scrap</span>
@@ -1719,10 +2070,13 @@ export const Modals: React.FC<ModalsProps> = ({
                         },
                       ].map((c) => (
                         <div key={c.kind} className="flex flex-col justify-between rounded-lg border border-[#2d3642] bg-[#181d24] p-3">
-                          <div>
-                            <div className="text-xs font-bold text-zinc-100">{c.title}</div>
-                            <div className="mt-1 text-[11px] font-semibold text-amber-300 tabular-nums">
-                              {c.costLabel}
+                          <div className="flex items-start gap-2.5">
+                            <AmmoBenchIconSvg kind={c.kind} />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-zinc-100">{c.title}</div>
+                              <div className="mt-1 text-[11px] font-semibold text-amber-300 tabular-nums">
+                                {c.costLabel}
+                              </div>
                             </div>
                           </div>
                           <button
@@ -1755,11 +2109,14 @@ export const Modals: React.FC<ModalsProps> = ({
 
                       return (
                         <div key={ally.id} className="flex flex-col justify-between rounded-lg border border-[#2d3642] bg-[#181d24] p-3.5">
-                          <div>
-                            <div className="font-bold text-zinc-100">{ally.name}</div>
-                            <div className="text-xs text-sky-400">{ally.role}</div>
-                            <div className="mt-2 text-xs text-zinc-300 tabular-nums">
-                              HP {ally.maxHp} · Rifle DMG {ally.damage}
+                          <div className="flex items-start gap-3">
+                            <SquadAvatarSvg role={ally.role} />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-bold text-zinc-100">{ally.name}</div>
+                              <div className="text-xs text-sky-400">{ally.role}</div>
+                              <div className="mt-1.5 text-xs text-zinc-300 tabular-nums">
+                                HP {ally.maxHp} · Rifle DMG {ally.damage}
+                              </div>
                             </div>
                           </div>
                           <div className="mt-3">
@@ -1825,13 +2182,21 @@ export const Modals: React.FC<ModalsProps> = ({
                 ))}
               </div>
 
-              {/* Milestone Bosses Trophy Bar */}
-              <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-purple-500/45 bg-[#0b0714]/95 px-3 py-2 text-xs">
-                <div className="flex items-center gap-2 font-bold text-pink-300">
-                  <Trophy className="h-4 w-4 text-amber-400" />
-                  <span>25-Level Milestone Bosses Defeated: {hud.defeatedMilestoneBosses.length}</span>
+              {/* Stylized DUNGEONS Portal Crest + Milestone Bosses Trophy Bar */}
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/45 bg-gradient-to-r from-[#16081d]/95 via-[#0f0818]/95 to-[#1b0a18]/95 px-3 py-2.5 text-xs shadow-[0_0_24px_rgba(244,63,94,0.18)]">
+                <div className="flex items-center gap-2.5">
+                  <DungeonsCrestSvg className="h-8 w-8 shrink-0" />
+                  <div>
+                    <div className="text-sm font-black uppercase tracking-[0.2em] bg-gradient-to-r from-amber-300 via-rose-400 to-purple-300 bg-clip-text text-transparent">
+                      DUNGEONS · 10-TIER RIFT
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-pink-300">
+                      <Trophy className="h-3.5 w-3.5 text-amber-400" />
+                      <span>25-Level Milestone Bosses Defeated: {hud.defeatedMilestoneBosses.length}</span>
+                    </div>
+                  </div>
                 </div>
-                <span className="text-[11px] font-semibold text-purple-200">
+                <span className="rounded border border-amber-400/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-200 tabular-nums">
                   Next Milestone: Lv {Math.max(25, (Math.floor(hud.playerLevel / 25) + 1) * 25)}
                 </span>
               </div>
@@ -2088,7 +2453,7 @@ export const Modals: React.FC<ModalsProps> = ({
             </div>
           )}
 
-          {/* ---------------- SETTINGS (6-TAB SUITE) ---------------- */}
+          {/* ---------------- SETTINGS (7-TAB SUITE) ---------------- */}
           {modal === 'settings' && (
             <div className="space-y-4">
               {/* Top Section Tabs + Reset Buttons */}
@@ -2102,6 +2467,7 @@ export const Modals: React.FC<ModalsProps> = ({
                       { id: 'audio', label: 'Audio' },
                       { id: 'gameplay', label: 'Gameplay' },
                       { id: 'accessibility', label: 'Accessibility' },
+                      { id: 'privacy', label: 'Privacy & Ad Consent' },
                     ] as { id: SettingsSection; label: string }[]
                   ).map((t) => (
                     <button
@@ -2111,6 +2477,8 @@ export const Modals: React.FC<ModalsProps> = ({
                       className={`rounded-md px-3 py-1.5 text-xs font-bold whitespace-nowrap ${
                         settingsTab === t.id
                           ? 'bg-amber-500 text-zinc-950'
+                          : t.id === 'privacy'
+                          ? 'border border-sky-500/40 bg-[#152230] text-sky-200 hover:bg-[#1b2d40]'
                           : 'bg-[#1e252e] text-zinc-300 hover:bg-[#262f3b]'
                       }`}
                     >
@@ -2119,13 +2487,15 @@ export const Modals: React.FC<ModalsProps> = ({
                   ))}
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onUpdateSettings(resetSettingsSection(settings, settingsTab))}
-                    className="rounded border border-[#34404e] bg-[#181e27] px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:border-amber-400"
-                  >
-                    Reset Tab
-                  </button>
+                  {settingsTab !== 'privacy' && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings(resetSettingsSection(settings, settingsTab))}
+                      className="rounded border border-[#34404e] bg-[#181e27] px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:border-amber-400"
+                    >
+                      Reset Tab
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -2922,15 +3292,68 @@ export const Modals: React.FC<ModalsProps> = ({
                   </button>
                 </div>
               )}
+
+              {/* 7. PRIVACY & AD CONSENT TAB */}
+              {settingsTab === 'privacy' && (
+                <div className="space-y-3">
+                  <div className="rounded-lg border border-sky-500/35 bg-[#141a22] p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="max-w-lg">
+                        <div className="text-xs font-black uppercase tracking-wider text-sky-300">
+                          Privacy &amp; Ad Consent (Google UMP)
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-zinc-300">
+                          {adState?.isNativeAndroid
+                            ? `Android AdMob UMP Status: ${adState.consentStatus}${adState.canRequestAds ? ' · Ads Permitted' : ' · Waiting / Restricted'}${adState.privacyOptionsRequired ? ' · Privacy Form Required' : ''}`
+                            : 'Browser Preview Mode — Native AdMob ads and Google UMP consent dialogs are disabled on web preview and run only on Android builds.'}
+                        </p>
+                      </div>
+                      {onOpenPrivacyConsent && (
+                        <button
+                          type="button"
+                          disabled={privacyBusy}
+                          onClick={async () => {
+                            setPrivacyBusy(true);
+                            try {
+                              const res = await onOpenPrivacyConsent();
+                              setPrivacyStatusMsg(res.message);
+                            } finally {
+                              setPrivacyBusy(false);
+                            }
+                          }}
+                          className="rounded-lg border border-sky-400/70 bg-sky-500/20 px-4 py-2 text-xs font-bold text-sky-200 hover:bg-sky-400 hover:text-zinc-950 disabled:opacity-50"
+                        >
+                          {privacyBusy ? 'Opening...' : 'Manage Privacy & Ad Consent'}
+                        </button>
+                      )}
+                    </div>
+                    {privacyStatusMsg && (
+                      <div className="mt-2.5 rounded border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                        {privacyStatusMsg}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-[#2d3642] bg-[#181d24] p-3.5 text-xs text-zinc-400 space-y-1.5">
+                    <div className="font-bold text-zinc-200">Advertising &amp; Consent Safeguards</div>
+                    <p>
+                      • Optional full-screen ads on Android appear only at natural breaks (Game Over recovery or exiting a cleared dungeon) and never interrupt active combat.
+                    </p>
+                    <p>
+                      • Rewarded ads (Field Revive &amp; Emergency Supply Drop) are strictly opt-in and only grant rewards after verified completion. No banner ads are used.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* INSPECT GUN DETAIL DRAWER / OVERLAY */}
         {inspectedWeapon && (
-          <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4">
+          <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4">
             <div
-              className="max-h-full w-full max-w-lg overflow-y-auto rounded-xl border-2 bg-[#14181e] p-4 sm:p-5 shadow-2xl"
+              className="max-h-full w-full max-w-lg overflow-y-auto rounded-xl border-2 bg-[#1a2330] p-4 sm:p-5 shadow-2xl"
               style={{ borderColor: RARITY_META[inspectedWeapon.rarity].border }}
             >
               <div className="flex items-start justify-between gap-3">
@@ -2944,20 +3367,22 @@ export const Modals: React.FC<ModalsProps> = ({
                   >
                     {RARITY_META[inspectedWeapon.rarity].label} · {inspectedWeapon.category.toUpperCase()}
                   </span>
-                  <h3 className="mt-1.5 text-lg font-black text-zinc-100">{inspectedWeapon.name}</h3>
+                  <h3 className="mt-1.5 text-lg font-black text-zinc-50">{inspectedWeapon.name}</h3>
                 </div>
                 <button
                   type="button"
                   onClick={() => setInspectedWeapon(null)}
-                  className="rounded border border-[#323b47] bg-[#1b222c] p-1.5 text-zinc-300 hover:border-amber-400"
+                  className="rounded border border-[#445468] bg-[#222d3c] p-1.5 text-zinc-200 hover:border-amber-400"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
               <div
-                className="my-2.5 flex h-24 sm:h-36 items-center justify-center rounded-lg border border-white/10 p-2.5 sm:p-3"
-                style={{ backgroundColor: RARITY_META[inspectedWeapon.rarity].bg }}
+                className="my-2.5 flex h-28 sm:h-36 items-center justify-center rounded-xl border border-white/15 p-3"
+                style={{
+                  background: `radial-gradient(circle at 50% 50%, ${RARITY_META[inspectedWeapon.rarity].color}33, #121a24 85%)`,
+                }}
               >
                 {(() => {
                   const thumb = resolveWeaponThumb(inspectedWeapon, sprites.weapons);
@@ -2965,18 +3390,15 @@ export const Modals: React.FC<ModalsProps> = ({
                     <img
                       src={thumb.src}
                       alt={inspectedWeapon.name}
-                      referrerPolicy="no-referrer"
-                      className={`max-h-full max-w-full object-contain ${
-                        thumb.isGeneratedSheetFallback ? 'rounded mix-blend-lighten' : ''
-                      }`}
+                      className="h-full w-full object-contain"
                     />
                   ) : (
-                    <Skull className="h-10 w-10 text-zinc-500" />
+                    <Skull className="h-10 w-10 text-zinc-400" />
                   );
                 })()}
               </div>
 
-              <p className="text-xs text-zinc-300 leading-relaxed">{inspectedWeapon.description}</p>
+              <p className="text-xs text-zinc-200 leading-relaxed">{inspectedWeapon.description}</p>
 
               <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
                 {[
@@ -2990,22 +3412,22 @@ export const Modals: React.FC<ModalsProps> = ({
                   { label: 'Range', val: `${inspectedWeapon.range}m` },
                   { label: 'Spread', val: `${inspectedWeapon.spread.toFixed(3)} rad` },
                 ].map((stat) => (
-                  <div key={stat.label} className="rounded border border-[#2a323d] bg-[#181d24] p-2">
+                  <div key={stat.label} className="rounded-lg border border-white/10 bg-[#141c27] p-2">
                     <div className="text-[10px] uppercase text-zinc-400">{stat.label}</div>
-                    <div className="font-bold tabular-nums text-zinc-100">{stat.val}</div>
+                    <div className="font-bold tabular-nums text-zinc-50">{stat.val}</div>
                   </div>
                 ))}
               </div>
 
               <div className="mt-4 flex items-center justify-between gap-2">
-                <div className="text-xs text-zinc-400 tabular-nums">
+                <div className="text-xs text-zinc-300 tabular-nums">
                   Req Lv {inspectedWeapon.minPlayerLevel} · Terminal Lv {inspectedWeapon.minShopLevel}
                 </div>
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() => setInspectedWeapon(null)}
-                    className="rounded border border-[#323b47] bg-[#1b222c] px-4 py-2 text-xs font-bold text-zinc-200"
+                    className="rounded-lg border border-[#445468] bg-[#222d3c] px-4 py-2 text-xs font-bold text-zinc-100"
                   >
                     Close
                   </button>
@@ -3016,7 +3438,7 @@ export const Modals: React.FC<ModalsProps> = ({
                         onEquipWeapon(inspectedWeapon.id);
                         setInspectedWeapon(null);
                       }}
-                      className="rounded bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950"
+                      className="rounded-lg bg-gradient-to-r from-amber-400 to-yellow-400 px-4 py-2 text-xs font-black text-zinc-950"
                     >
                       Equip Now
                     </button>
@@ -3032,7 +3454,7 @@ export const Modals: React.FC<ModalsProps> = ({
                         onBuyShop('weapon', inspectedWeapon.id);
                         setInspectedWeapon(null);
                       }}
-                      className="flex items-center gap-1.5 rounded bg-sky-500 px-4 py-2 text-xs font-bold text-zinc-950 disabled:bg-zinc-700 disabled:text-zinc-400"
+                      className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-cyan-300 px-4 py-2 text-xs font-black text-zinc-950 disabled:bg-none disabled:bg-zinc-700 disabled:text-zinc-400"
                     >
                       <Coins className="h-3.5 w-3.5" />
                       <span>Purchase · {priceOf(inspectedWeapon.shopPrice).toLocaleString()}</span>
@@ -3050,25 +3472,33 @@ export const Modals: React.FC<ModalsProps> = ({
           const nextTier = pendingUpgradeDef.levels[curLv];
           if (!nextTier) return null;
           const previewImg = UPGRADE_IMAGES[pendingUpgradeDef.key];
+          const theme = UPGRADE_CARD_THEMES[pendingUpgradeDef.key];
           return (
-            <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/84 p-2 sm:p-4">
-              <div className="wood-grain-card max-h-full w-full max-w-md overflow-y-auto rounded-xl border-2 border-emerald-500/80 p-4 sm:p-5 shadow-[0_0_40px_rgba(34,197,94,0.3)]">
-                <div className="relative mb-3 h-28 w-full overflow-hidden rounded-lg border border-emerald-500/40 bg-[#080d09]">
-                  <img src={previewImg} alt={pendingUpgradeDef.name} className="h-full w-full object-cover" />
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                  <span className="absolute bottom-2 left-2.5 rounded border border-emerald-400/70 bg-black/80 px-2 py-0.5 text-[10px] font-black text-emerald-300 tabular-nums">
+            <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/78 p-2 sm:p-4">
+              <div
+                className="max-h-full w-full max-w-md overflow-y-auto rounded-xl border-2 p-4 sm:p-5 shadow-2xl"
+                style={{ borderColor: theme.border, background: theme.surfaceBg }}
+              >
+                <div className="relative mb-3 h-28 w-full overflow-hidden rounded-lg border border-white/15 bg-[#121a24]">
+                  <img
+                    src={previewImg}
+                    alt={pendingUpgradeDef.name}
+                    className="h-full w-full object-cover brightness-115 contrast-105"
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
+                  <span className={`absolute bottom-2 left-2.5 rounded border px-2 py-0.5 text-[10px] font-black tabular-nums ${theme.badgeCls}`}>
                     LV {curLv} → LV {curLv + 1}
                   </span>
                 </div>
 
-                <h3 className="text-base font-black uppercase tracking-wider text-emerald-300 drop-shadow-[0_0_8px_rgba(52,211,153,0.5)]">
+                <h3 className={`text-base font-black uppercase tracking-wider ${theme.titleCls}`}>
                   Confirm {pendingUpgradeDef.name} Upgrade
                 </h3>
-                <p className="mt-1 text-xs font-semibold text-zinc-200">{nextTier.title}</p>
-                <p className="mt-1 text-xs text-zinc-300 leading-relaxed">{nextTier.effect}</p>
+                <p className="mt-1 text-xs font-semibold text-zinc-100">{nextTier.title}</p>
+                <p className="mt-1 text-xs text-zinc-200 leading-relaxed">{nextTier.effect}</p>
 
-                <div className="mt-3 rounded-lg border border-emerald-500/35 bg-[#071009] p-2.5 text-[11px] font-bold tabular-nums">
-                  <div className="mb-1 text-[10px] uppercase tracking-wider text-emerald-400">Resource Deduction</div>
+                <div className="mt-3 rounded-lg border border-white/15 bg-[#111923] p-2.5 text-[11px] font-bold tabular-nums">
+                  <div className="mb-1 text-[10px] uppercase tracking-wider text-sky-300">Resource Deduction</div>
                   <div className="flex flex-wrap gap-2 text-amber-300">
                     <span>-{nextTier.coins} Coins</span>
                     {nextTier.scrap > 0 && <span>· -{nextTier.scrap} Scrap</span>}
@@ -3081,7 +3511,7 @@ export const Modals: React.FC<ModalsProps> = ({
                   <button
                     type="button"
                     onClick={() => setPendingUpgradeKey(null)}
-                    className="rounded-md border border-[#2f4534] bg-[#101812] px-4 py-1.5 text-xs font-bold text-zinc-200 hover:border-zinc-400"
+                    className="rounded-lg border border-[#445468] bg-[#202b38] px-4 py-1.5 text-xs font-bold text-zinc-100 hover:border-zinc-300"
                   >
                     Cancel
                   </button>
@@ -3091,7 +3521,7 @@ export const Modals: React.FC<ModalsProps> = ({
                       onUpgradeBase(pendingUpgradeDef.key);
                       setPendingUpgradeKey(null);
                     }}
-                    className="rounded-md bg-gradient-to-r from-emerald-600 via-green-500 to-emerald-400 px-4 py-1.5 text-xs font-black uppercase text-zinc-950 shadow-[0_0_14px_rgba(34,197,94,0.45)] hover:brightness-110"
+                    className={`rounded-lg bg-gradient-to-r px-4 py-1.5 text-xs font-black uppercase hover:brightness-110 ${theme.btnCls}`}
                   >
                     Confirm Upgrade
                   </button>

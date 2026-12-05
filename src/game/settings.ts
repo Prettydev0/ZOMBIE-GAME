@@ -437,7 +437,8 @@ export type SettingsSection =
   | 'performance'
   | 'audio'
   | 'gameplay'
-  | 'accessibility';
+  | 'accessibility'
+  | 'privacy';
 
 export function resetSettingsSection(
   current: GameSettings,
@@ -459,6 +460,8 @@ export function resetSettingsSection(
       return { ...current, gameplay: { ...def.gameplay } };
     case 'accessibility':
       return { ...current, accessibility: { ...def.accessibility } };
+    case 'privacy':
+      return current;
     default:
       return current;
   }

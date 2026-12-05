@@ -132,68 +132,92 @@ function heightToNormalCanvas(heightCanvas: HTMLCanvasElement, strength = 2.2): 
 export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
   const created: THREE.Texture[] = [];
 
-  // 1. High-detail 512px Overworld earthy grass, soil, pebbles & dry moss
+  // 1. High-detail 512px Overworld lush survival grassland (crisp blades, sunlit turf, clover & soil variation)
   const [owC, owCtx] = makeCanvas(512);
-  owCtx.fillStyle = '#333e2a';
+  owCtx.fillStyle = '#5d8a42';
   owCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 6200; i++) {
-    const x = (i * 113) % 512;
-    const y = (i * 227) % 512;
-    const shade = (i % 7) * 5;
-    if (i % 4 === 0) {
-      owCtx.fillStyle = `rgb(${40 + shade},${54 + shade},${32 + shade})`;
-      owCtx.fillRect(x, y, 4, 2);
-    } else if (i % 5 === 0) {
-      owCtx.fillStyle = `rgb(${64 + shade},${57 + shade},${42 + shade})`;
-      owCtx.fillRect(x, y, 3, 3);
-    } else {
-      owCtx.fillStyle = `rgb(${49 + shade},${58 + shade},${37 + shade})`;
-      owCtx.fillRect(x, y, 2, 4);
-    }
-  }
-  // Subtle natural turf blade tufts & soil patches
-  for (let p = 0; p < 160; p++) {
+  // Soft sunlit & dappled soil variations (seamless tiling)
+  for (let p = 0; p < 140; p++) {
     const px = (p * 179) % 512;
     const py = (p * 293) % 512;
-    owCtx.fillStyle = p % 2 === 0 ? 'rgba(34, 43, 27, 0.35)' : 'rgba(72, 63, 46, 0.25)';
+    owCtx.fillStyle =
+      p % 3 === 0
+        ? 'rgba(146, 194, 92, 0.30)'
+        : p % 3 === 1
+        ? 'rgba(74, 114, 52, 0.26)'
+        : 'rgba(132, 112, 76, 0.22)';
     owCtx.beginPath();
-    owCtx.arc(px, py, 5 + (p % 7), 0, Math.PI * 2);
+    owCtx.arc(px, py, 9 + (p % 11), 0, Math.PI * 2);
     owCtx.fill();
   }
-  const overworldGround = finalizeColorTexture(owC, 36, 36, maxAniso);
+  // Crisp individual grass blade clusters (angled multi-tone blades so ground clearly reads as textured grass)
+  owCtx.lineWidth = 1.6;
+  for (let i = 0; i < 4200; i++) {
+    const x = (i * 113 + (i % 7) * 19) % 512;
+    const y = (i * 227 + (i % 5) * 23) % 512;
+    const shade = (i % 6) * 6;
+    if (i % 5 === 0) {
+      owCtx.strokeStyle = `rgb(${126 + shade},${181 + shade},${86 + shade})`;
+    } else if (i % 5 === 1) {
+      owCtx.strokeStyle = `rgb(${96 + shade},${148 + shade},${64 + shade})`;
+    } else if (i % 5 === 2) {
+      owCtx.strokeStyle = `rgb(${143 + shade},${196 + shade},${98 + shade})`;
+    } else if (i % 9 === 0) {
+      owCtx.strokeStyle = `rgb(${130 + shade},${118 + shade},${84 + shade})`;
+    } else {
+      owCtx.strokeStyle = `rgb(${79 + shade},${125 + shade},${56 + shade})`;
+    }
+    const lean = ((i % 5) - 2) * 1.4;
+    const h = 4 + (i % 4) * 1.6;
+    owCtx.beginPath();
+    owCtx.moveTo(x, y);
+    owCtx.lineTo(x + lean, y - h);
+    owCtx.stroke();
+  }
+  // Tiny clover & gravel specks
+  for (let c = 0; c < 140; c++) {
+    owCtx.fillStyle = c % 4 === 0 ? 'rgba(242, 232, 160, 0.42)' : 'rgba(168, 206, 114, 0.45)';
+    owCtx.fillRect((c * 149) % 509, (c * 263) % 509, 2.5, 2.5);
+  }
+  const overworldGround = finalizeColorTexture(owC, 34, 34, maxAniso);
   created.push(overworldGround);
 
-  // 1b. Restored lush green meadow (512px for ending)
+  // 1b. Restored lush sunlit meadow (512px for ending)
   const [cwC, cwCtx] = makeCanvas(512);
-  cwCtx.fillStyle = '#3b6d3a';
+  cwCtx.fillStyle = '#4e8f48';
   cwCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 5400; i++) {
+  cwCtx.lineWidth = 1.6;
+  for (let i = 0; i < 4600; i++) {
     const x = (i * 107) % 512;
     const y = (i * 199) % 512;
-    const s = (i % 6) * 5;
-    cwCtx.fillStyle = `rgb(${54 + s},${108 + s},${50 + s})`;
-    cwCtx.fillRect(x, y, 3, 4);
+    const s = (i % 6) * 6;
+    cwCtx.strokeStyle = i % 3 === 0 ? `rgb(${98 + s},${172 + s},${82 + s})` : `rgb(${72 + s},${138 + s},${64 + s})`;
+    cwCtx.beginPath();
+    cwCtx.moveTo(x, y);
+    cwCtx.lineTo(x + ((i % 3) - 1) * 1.6, y - (4 + (i % 4) * 1.4));
+    cwCtx.stroke();
   }
-  for (let f = 0; f < 45; f++) {
-    cwCtx.fillStyle = f % 2 === 0 ? 'rgba(253,224,71,0.38)' : 'rgba(255,255,255,0.32)';
+  for (let f = 0; f < 65; f++) {
+    cwCtx.fillStyle = f % 2 === 0 ? 'rgba(253,224,71,0.52)' : 'rgba(255,255,255,0.45)';
     cwCtx.fillRect((f * 97) % 510, (f * 163) % 510, 3, 3);
   }
-  const curedGround = finalizeColorTexture(cwC, 36, 36, maxAniso);
+  const curedGround = finalizeColorTexture(cwC, 34, 34, maxAniso);
   created.push(curedGround);
 
-  // 2. High-detail 512px Cracked asphalt / concrete pad
+  // 2. High-detail 512px Weathered Highway Asphalt / Concrete Pad
   const [asC, asCtx] = makeCanvas(512);
-  asCtx.fillStyle = '#2b2f35';
+  asCtx.fillStyle = '#555d69';
   asCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 4200; i++) {
+  for (let i = 0; i < 5200; i++) {
     const x = (i * 149) % 512;
     const y = (i * 97) % 512;
-    const v = 35 + (i % 26);
-    asCtx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-    asCtx.fillRect(x, y, 3, 3);
+    const v = 70 + (i % 34);
+    asCtx.fillStyle = `rgb(${v},${v + 4},${v + 9})`;
+    asCtx.fillRect(x, y, i % 3 === 0 ? 3 : 2, i % 4 === 0 ? 3 : 2);
   }
-  asCtx.strokeStyle = '#1b1e23';
-  asCtx.lineWidth = 2.5;
+  // Subtle aggregate highlights & expansion seam cracks
+  asCtx.strokeStyle = '#383e48';
+  asCtx.lineWidth = 2.2;
   asCtx.beginPath();
   asCtx.moveTo(40, 20);
   asCtx.lineTo(185, 165);
@@ -206,21 +230,20 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
   const asphalt = finalizeColorTexture(asC, 4, 4, maxAniso);
   created.push(asphalt);
 
-  // 3. Detailed Weathered Timber Planks (512px)
+  // 3. Detailed Warm Weathered Timber Planks (512px)
   const [wdC, wdCtx] = makeCanvas(512);
-  wdCtx.fillStyle = '#5a432d';
+  wdCtx.fillStyle = '#78593c';
   wdCtx.fillRect(0, 0, 512, 512);
   for (let p = 0; p < 12; p++) {
     const y = p * 42.6;
-    wdCtx.fillStyle = p % 2 === 0 ? '#5e4630' : '#513c29';
+    wdCtx.fillStyle = p % 2 === 0 ? '#7d5d3f' : '#6c5035';
     wdCtx.fillRect(0, y, 512, 40);
-    wdCtx.fillStyle = '#261a10';
+    wdCtx.fillStyle = '#382717';
     wdCtx.fillRect(0, y + 40, 512, 3);
-    for (let g = 0; g < 26; g++) {
-      wdCtx.fillStyle = g % 3 === 0 ? 'rgba(28,18,10,0.28)' : 'rgba(120,88,58,0.16)';
+    for (let g = 0; g < 28; g++) {
+      wdCtx.fillStyle = g % 3 === 0 ? 'rgba(42,27,15,0.28)' : 'rgba(154,116,78,0.22)';
       wdCtx.fillRect((g * 67 + p * 31) % 512, y + ((g * 11) % 34), 38, 2);
     }
-    // Nail heads at plank ends
     wdCtx.fillStyle = '#292524';
     wdCtx.fillRect(14, y + 10, 4, 4);
     wdCtx.fillRect(14, y + 26, 4, 4);
@@ -230,22 +253,21 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
   const woodPlank = finalizeColorTexture(wdC, 2, 2, maxAniso);
   created.push(woodPlank);
 
-  // 4. Corrugated Rusted Industrial Metal (512px)
+  // 4. Corrugated Industrial Metal with crisp highlights (512px)
   const [mtC, mtCtx] = makeCanvas(512);
   for (let x = 0; x < 512; x += 24) {
     const grad = mtCtx.createLinearGradient(x, 0, x + 24, 0);
-    grad.addColorStop(0, '#343b42');
-    grad.addColorStop(0.5, '#5b656e');
-    grad.addColorStop(1, '#2b3137');
+    grad.addColorStop(0, '#4a5460');
+    grad.addColorStop(0.5, '#7c8996');
+    grad.addColorStop(1, '#3e4752');
     mtCtx.fillStyle = grad;
     mtCtx.fillRect(x, 0, 24, 512);
   }
   for (let i = 0; i < 65; i++) {
-    mtCtx.fillStyle = i % 2 === 0 ? 'rgba(132, 64, 28, 0.24)' : 'rgba(24, 28, 32, 0.22)';
+    mtCtx.fillStyle = i % 2 === 0 ? 'rgba(156, 82, 38, 0.22)' : 'rgba(30, 36, 44, 0.18)';
     mtCtx.fillRect((i * 73) % 480, (i * 151) % 480, 26, 18);
   }
-  // Rivet seams
-  mtCtx.fillStyle = 'rgba(203, 213, 225, 0.28)';
+  mtCtx.fillStyle = 'rgba(226, 232, 240, 0.36)';
   for (let x = 12; x < 512; x += 24) {
     mtCtx.fillRect(x, 12, 3, 3);
     mtCtx.fillRect(x, 256, 3, 3);
@@ -256,14 +278,14 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
 
   // 4b. Reinforced Bunker Concrete + Hazard Stripes
   const [bcC, bcCtx] = makeCanvas(256);
-  bcCtx.fillStyle = '#3c434a';
+  bcCtx.fillStyle = '#68727d';
   bcCtx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 1600; i++) {
-    const v = 50 + (i % 24);
+    const v = 90 + (i % 30);
     bcCtx.fillStyle = `rgb(${v},${v + 4},${v + 8})`;
     bcCtx.fillRect((i * 59) % 256, (i * 107) % 256, 3, 3);
   }
-  bcCtx.strokeStyle = '#252a30';
+  bcCtx.strokeStyle = '#474f59';
   bcCtx.lineWidth = 3;
   bcCtx.strokeRect(4, 4, 248, 248);
   bcCtx.strokeRect(4, 128, 248, 124);
@@ -271,9 +293,9 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
   created.push(bunkerConcrete);
 
   const [hzC, hzCtx] = makeCanvas(128);
-  hzCtx.fillStyle = '#eab308';
+  hzCtx.fillStyle = '#facc15';
   hzCtx.fillRect(0, 0, 128, 128);
-  hzCtx.fillStyle = '#18181b';
+  hzCtx.fillStyle = '#1e2026';
   for (let i = -128; i < 256; i += 32) {
     hzCtx.beginPath();
     hzCtx.moveTo(i, 0);
@@ -286,26 +308,26 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
   const hazardStripe = finalizeColorTexture(hzC, 2, 1, maxAniso);
   created.push(hazardStripe);
 
-  // 4c. Tree Bark Texture
+  // 4c. Natural Tree Bark Texture
   const [bkC, bkCtx] = makeCanvas(256);
-  bkCtx.fillStyle = '#473221';
+  bkCtx.fillStyle = '#60452e';
   bkCtx.fillRect(0, 0, 256, 256);
   for (let x = 0; x < 256; x += 12) {
-    bkCtx.fillStyle = x % 24 === 0 ? '#3a2819' : '#523b27';
+    bkCtx.fillStyle = x % 24 === 0 ? '#4e3724' : '#6f5137';
     bkCtx.fillRect(x, 0, 8, 256);
   }
   for (let i = 0; i < 180; i++) {
-    bkCtx.fillStyle = 'rgba(22, 14, 8, 0.32)';
+    bkCtx.fillStyle = 'rgba(30, 19, 11, 0.34)';
     bkCtx.fillRect((i * 37) % 256, (i * 83) % 256, 3, 18);
   }
   const barkDiffuse = finalizeColorTexture(bkC, 1, 2, maxAniso);
   created.push(barkDiffuse);
 
-  // 5. D1: Dungeon of Crystals (obsidian floor 512px)
+  // 5. D1: Dungeon of Crystals (brighter luminous obsidian floor 512px)
   const [obC, obCtx] = makeCanvas(512);
-  obCtx.fillStyle = '#141923';
+  obCtx.fillStyle = '#1e293b';
   obCtx.fillRect(0, 0, 512, 512);
-  obCtx.strokeStyle = '#243a56';
+  obCtx.strokeStyle = '#385880';
   obCtx.lineWidth = 3;
   for (let i = 0; i < 24; i++) {
     obCtx.beginPath();
@@ -314,45 +336,45 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
     obCtx.stroke();
   }
   for (let i = 0; i < 360; i++) {
-    obCtx.fillStyle = i % 6 === 0 ? 'rgba(56,189,248,0.24)' : 'rgba(255,255,255,0.04)';
+    obCtx.fillStyle = i % 5 === 0 ? 'rgba(56,189,248,0.34)' : 'rgba(255,255,255,0.07)';
     obCtx.fillRect((i * 83) % 512, (i * 151) % 512, 5, 5);
   }
   const obsidianFloor = finalizeColorTexture(obC, 16, 16, maxAniso);
   created.push(obsidianFloor);
 
-  // 6. D2: Dungeon of Underworld (rune stone)
+  // 6. D2: Dungeon of Underworld (vivid rune stone)
   const [uwC, uwCtx] = makeCanvas(256);
-  uwCtx.fillStyle = '#1c1522';
+  uwCtx.fillStyle = '#2a2038';
   uwCtx.fillRect(0, 0, 256, 256);
-  uwCtx.strokeStyle = '#3b2449';
+  uwCtx.strokeStyle = '#583870';
   uwCtx.lineWidth = 3;
   for (let x = 0; x < 256; x += 64) {
     for (let y = 0; y < 256; y += 64) {
       uwCtx.strokeRect(x + 2, y + 2, 60, 60);
     }
   }
-  uwCtx.strokeStyle = 'rgba(168, 85, 247, 0.38)';
+  uwCtx.strokeStyle = 'rgba(192, 132, 252, 0.5)';
   uwCtx.lineWidth = 2;
   uwCtx.strokeRect(84, 84, 88, 88);
   const underworldFloor = finalizeColorTexture(uwC, 16, 16, maxAniso);
   created.push(underworldFloor);
 
-  // 7. D3: Dungeon of Hell (volcanic basalt + lava)
+  // 7. D3: Dungeon of Hell (volcanic basalt + glowing embers)
   const [hlC, hlCtx] = makeCanvas(256);
-  hlCtx.fillStyle = '#241614';
+  hlCtx.fillStyle = '#35201c';
   hlCtx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 1100; i++) {
-    hlCtx.fillStyle = i % 10 === 0 ? 'rgba(249,115,22,0.32)' : 'rgba(18,10,9,0.52)';
+    hlCtx.fillStyle = i % 9 === 0 ? 'rgba(251,146,60,0.42)' : 'rgba(28,16,14,0.45)';
     hlCtx.fillRect((i * 79) % 256, (i * 113) % 256, 4, 4);
   }
   const hellFloor = finalizeColorTexture(hlC, 16, 16, maxAniso);
   created.push(hellFloor);
 
   const [lvC, lvCtx] = makeCanvas(256);
-  lvCtx.fillStyle = '#d9480f';
+  lvCtx.fillStyle = '#ea580c';
   lvCtx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 240; i++) {
-    lvCtx.fillStyle = i % 2 === 0 ? '#ff922b' : '#7f1d1d';
+    lvCtx.fillStyle = i % 2 === 0 ? '#fdba74' : '#991b1b';
     lvCtx.beginPath();
     lvCtx.arc((i * 59) % 256, (i * 97) % 256, 6 + (i % 10), 0, Math.PI * 2);
     lvCtx.fill();
@@ -362,10 +384,10 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
 
   // 8. D4: Frozen Abyss (glacial ice floor)
   const [frC, frCtx] = makeCanvas(256);
-  frCtx.fillStyle = '#1b3545';
+  frCtx.fillStyle = '#294f66';
   frCtx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 36; i++) {
-    frCtx.strokeStyle = i % 3 === 0 ? 'rgba(186, 230, 253, 0.42)' : 'rgba(103, 232, 249, 0.18)';
+    frCtx.strokeStyle = i % 3 === 0 ? 'rgba(224, 242, 254, 0.55)' : 'rgba(103, 232, 249, 0.28)';
     frCtx.lineWidth = 2;
     frCtx.beginPath();
     frCtx.moveTo((i * 47) % 256, (i * 23) % 256);
@@ -377,14 +399,14 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
 
   // 9. D5: Dungeon of the Lost Forest
   const [foC, foCtx] = makeCanvas(256);
-  foCtx.fillStyle = '#162419';
+  foCtx.fillStyle = '#223826';
   foCtx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 1400; i++) {
-    const shade = (i % 6) * 5;
-    foCtx.fillStyle = i % 5 === 0 ? `rgb(${34 + shade},${76 + shade},${42 + shade})` : `rgb(${20 + shade},${34 + shade},${22 + shade})`;
+    const shade = (i % 6) * 6;
+    foCtx.fillStyle = i % 4 === 0 ? `rgb(${52 + shade},${106 + shade},${58 + shade})` : `rgb(${30 + shade},${52 + shade},${34 + shade})`;
     foCtx.fillRect((i * 61) % 256, (i * 103) % 256, 3, 3);
   }
-  foCtx.strokeStyle = 'rgba(74, 222, 128, 0.18)';
+  foCtx.strokeStyle = 'rgba(74, 222, 128, 0.3)';
   foCtx.lineWidth = 3;
   for (let r = 0; r < 6; r++) {
     foCtx.beginPath();
@@ -397,14 +419,14 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
 
   // 10. D6: Biohazard Laboratory
   const [bvC, bvCtx] = makeCanvas(256);
-  bvCtx.fillStyle = '#122224';
+  bvCtx.fillStyle = '#1b3438';
   bvCtx.fillRect(0, 0, 256, 256);
-  bvCtx.strokeStyle = '#1d4044';
+  bvCtx.strokeStyle = '#2c5e64';
   bvCtx.lineWidth = 2;
   for (let x = 0; x < 256; x += 32) bvCtx.strokeRect(x + 1, 1, 30, 254);
   for (let y = 0; y < 256; y += 32) bvCtx.strokeRect(1, y + 1, 254, 30);
   for (let i = 0; i < 110; i++) {
-    bvCtx.fillStyle = i % 4 === 0 ? 'rgba(45, 212, 191, 0.24)' : 'rgba(16, 185, 129, 0.09)';
+    bvCtx.fillStyle = i % 4 === 0 ? 'rgba(45, 212, 191, 0.34)' : 'rgba(16, 185, 129, 0.14)';
     bvCtx.fillRect((i * 43) % 250, (i * 79) % 250, 6, 6);
   }
   const biovaultFloor = finalizeColorTexture(bvC, 16, 16, maxAniso);
@@ -412,16 +434,16 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
 
   // 11. D7: Tomb of the Forgotten
   const [tbC, tbCtx] = makeCanvas(256);
-  tbCtx.fillStyle = '#2a2217';
+  tbCtx.fillStyle = '#443624';
   tbCtx.fillRect(0, 0, 256, 256);
   for (let y = 0; y < 256; y += 32) {
     const offset = (y / 32) % 2 === 0 ? 0 : 32;
     for (let x = -32; x < 256; x += 64) {
-      tbCtx.fillStyle = ((x + y) / 32) % 2 === 0 ? '#362b1c' : '#2e2417';
+      tbCtx.fillStyle = ((x + y) / 32) % 2 === 0 ? '#54432d' : '#473824';
       tbCtx.fillRect(x + offset + 2, y + 2, 60, 28);
     }
   }
-  tbCtx.strokeStyle = 'rgba(245, 158, 11, 0.3)';
+  tbCtx.strokeStyle = 'rgba(251, 191, 36, 0.42)';
   tbCtx.lineWidth = 2;
   tbCtx.strokeRect(16, 16, 224, 224);
   const tombFloor = finalizeColorTexture(tbC, 15, 15, maxAniso);
@@ -429,14 +451,14 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
 
   // 12. D8: Stormfall Dungeon
   const [stC, stCtx] = makeCanvas(256);
-  stCtx.fillStyle = '#151c29';
+  stCtx.fillStyle = '#212d42';
   stCtx.fillRect(0, 0, 256, 256);
-  stCtx.strokeStyle = '#25344d';
+  stCtx.strokeStyle = '#364d72';
   stCtx.lineWidth = 2;
   for (let x = 0; x < 256; x += 64) {
     for (let y = 0; y < 256; y += 64) stCtx.strokeRect(x + 2, y + 2, 60, 60);
   }
-  stCtx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
+  stCtx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
   stCtx.beginPath();
   stCtx.moveTo(16, 24);
   stCtx.lineTo(96, 84);
@@ -448,14 +470,14 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
 
   // 13. D9: Cosmic Void
   const [vdC, vdCtx] = makeCanvas(256);
-  vdCtx.fillStyle = '#120d21';
+  vdCtx.fillStyle = '#1c1534';
   vdCtx.fillRect(0, 0, 256, 256);
-  vdCtx.strokeStyle = 'rgba(192, 132, 252, 0.3)';
+  vdCtx.strokeStyle = 'rgba(192, 132, 252, 0.42)';
   vdCtx.lineWidth = 2;
   vdCtx.strokeRect(8, 8, 240, 240);
   vdCtx.strokeRect(64, 64, 128, 128);
   for (let i = 0; i < 180; i++) {
-    vdCtx.fillStyle = i % 7 === 0 ? 'rgba(232, 121, 249, 0.48)' : 'rgba(167, 139, 250, 0.2)';
+    vdCtx.fillStyle = i % 7 === 0 ? 'rgba(232, 121, 249, 0.58)' : 'rgba(167, 139, 250, 0.28)';
     vdCtx.fillRect((i * 59) % 252, (i * 107) % 252, 3, 3);
   }
   const voidFloor = finalizeColorTexture(vdC, 14, 14, maxAniso);
@@ -463,16 +485,16 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
 
   // 14. D10: Eternal Life Sanctuary (512px celestial gilded marble)
   const [snC, snCtx] = makeCanvas(512);
-  snCtx.fillStyle = '#18211d';
+  snCtx.fillStyle = '#25362f';
   snCtx.fillRect(0, 0, 512, 512);
-  snCtx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+  snCtx.strokeStyle = 'rgba(250, 204, 21, 0.58)';
   snCtx.lineWidth = 4;
   for (let x = 0; x < 512; x += 128) {
     for (let y = 0; y < 512; y += 128) {
       snCtx.strokeRect(x + 4, y + 4, 120, 120);
     }
   }
-  snCtx.fillStyle = 'rgba(16, 185, 129, 0.2)';
+  snCtx.fillStyle = 'rgba(16, 185, 129, 0.28)';
   snCtx.fillRect(216, 216, 80, 80);
   const sanctuaryFloor = finalizeColorTexture(snC, 16, 16, maxAniso);
   created.push(sanctuaryFloor);
@@ -486,8 +508,8 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
     gbCtx.fillStyle = `rgb(${v},${v},${v})`;
     gbCtx.fillRect((i * 59) % 256, (i * 97) % 256, 4, 4);
   }
-  const groundBump = finalizeLinearTexture(gbC, 36, 36, maxAniso);
-  const groundNormal = finalizeLinearTexture(heightToNormalCanvas(gbC, 3.1), 36, 36, maxAniso);
+  const groundBump = finalizeLinearTexture(gbC, 34, 34, maxAniso);
+  const groundNormal = finalizeLinearTexture(heightToNormalCanvas(gbC, 3.1), 34, 34, maxAniso);
   created.push(groundBump, groundNormal);
 
   const [sbC, sbCtx] = makeCanvas(256);
@@ -545,7 +567,7 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
 
   // 15. Worn fabric weave
   const [fbC, fbCtx] = makeCanvas(128);
-  fbCtx.fillStyle = '#d4d4d8';
+  fbCtx.fillStyle = '#e4e4e7';
   fbCtx.fillRect(0, 0, 128, 128);
   for (let y = 0; y < 128; y += 4) {
     fbCtx.fillStyle = 'rgba(0,0,0,0.08)';
@@ -558,10 +580,10 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
   const fabricGrain = finalizeColorTexture(fbC, 3, 3, maxAniso);
   created.push(fabricGrain);
 
-  // 15b. Weathered Red/Brown Survival Brick Wall + Normal Map
+  // 15b. Warm Red/Terracotta Survival Brick Wall + Normal Map
   const [brC, brCtx] = makeCanvas(256);
   const [brH, brHCtx] = makeCanvas(256);
-  brCtx.fillStyle = '#4a3d38'; // mortar bed
+  brCtx.fillStyle = '#6c5c54';
   brCtx.fillRect(0, 0, 256, 256);
   brHCtx.fillStyle = '#383838';
   brHCtx.fillRect(0, 0, 256, 256);
@@ -570,14 +592,13 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
     const offset = row % 2 === 0 ? 0 : 32;
     for (let col = -1; col < 5; col++) {
       const x = col * 64 + offset;
-      const shade = ((row * 7 + col * 13) & 7) * 5;
-      brCtx.fillStyle = `rgb(${102 + shade},${58 + Math.floor(shade * 0.6)},${46 + Math.floor(shade * 0.4)})`;
+      const shade = ((row * 7 + col * 13) & 7) * 6;
+      brCtx.fillStyle = `rgb(${138 + shade},${76 + Math.floor(shade * 0.65)},${58 + Math.floor(shade * 0.5)})`;
       brCtx.fillRect(x + 3, y + 3, 58, 26);
       brHCtx.fillStyle = `rgb(${165 + shade},${165 + shade},${165 + shade})`;
       brHCtx.fillRect(x + 3, y + 3, 58, 26);
-      // Subtle soot / grime patch
       if ((row + col) % 3 === 0) {
-        brCtx.fillStyle = 'rgba(20, 18, 16, 0.22)';
+        brCtx.fillStyle = 'rgba(28, 24, 20, 0.16)';
         brCtx.fillRect(x + 6, y + 8, 24, 14);
       }
     }
@@ -586,23 +607,22 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
   const brickNormal = finalizeLinearTexture(heightToNormalCanvas(brH, 2.5), 2, 1, maxAniso);
   created.push(brickWall, brickNormal);
 
-  // 15c. Cracked Worn Concrete Plaster Wall + Normal Map
+  // 15c. Clean Warm Sandstone Plaster Wall + Normal Map
   const [plC, plCtx] = makeCanvas(256);
   const [plH, plHCtx] = makeCanvas(256);
-  plCtx.fillStyle = '#6f6c64';
+  plCtx.fillStyle = '#999284';
   plCtx.fillRect(0, 0, 256, 256);
   plHCtx.fillStyle = '#a0a0a0';
   plHCtx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 900; i++) {
-    const v = 92 + (i % 34);
-    plCtx.fillStyle = `rgb(${v + 4},${v},${v - 6})`;
+    const v = 132 + (i % 34);
+    plCtx.fillStyle = `rgb(${v + 6},${v + 2},${v - 8})`;
     plCtx.fillRect((i * 71) % 256, (i * 113) % 256, 4, 4);
     const hv = 135 + (i % 40);
     plHCtx.fillStyle = `rgb(${hv},${hv},${hv})`;
     plHCtx.fillRect((i * 71) % 256, (i * 113) % 256, 4, 4);
   }
-  // Exposed cracks + weathering streaks
-  plCtx.strokeStyle = '#3c3934';
+  plCtx.strokeStyle = '#5a554c';
   plCtx.lineWidth = 2;
   plHCtx.strokeStyle = '#303030';
   plHCtx.lineWidth = 2.5;
@@ -629,18 +649,23 @@ export function createProceduralTextures(maxAniso = 4): ProceduralTextureSet {
   const plasterNormal = finalizeLinearTexture(heightToNormalCanvas(plH, 2.2), 2, 1, maxAniso);
   created.push(plasterWall, plasterNormal);
 
-  // 15d. Weathered Asphalt Road Lane Stripes
-  const [rlC, rlCtx] = makeCanvas(128);
-  rlCtx.fillStyle = '#2b2f35';
-  rlCtx.fillRect(0, 0, 128, 128);
-  for (let i = 0; i < 420; i++) {
-    const v = 36 + (i % 24);
-    rlCtx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-    rlCtx.fillRect((i * 41) % 128, (i * 83) % 128, 2, 2);
+  // 15d. Crisp Highway Asphalt Road with Shoulder Edge Stripes & Dashed Yellow Centerline (256px)
+  const [rlC, rlCtx] = makeCanvas(256);
+  rlCtx.fillStyle = '#474e59';
+  rlCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 1600; i++) {
+    const v = 60 + (i % 32);
+    rlCtx.fillStyle = `rgb(${v},${v + 4},${v + 9})`;
+    rlCtx.fillRect((i * 41) % 256, (i * 83) % 256, 2, 2);
   }
-  rlCtx.fillStyle = 'rgba(234, 179, 8, 0.58)';
-  rlCtx.fillRect(59, 14, 10, 42);
-  rlCtx.fillRect(59, 78, 10, 42);
+  // Crisp white/gray shoulder edge stripes
+  rlCtx.fillStyle = 'rgba(226, 232, 240, 0.58)';
+  rlCtx.fillRect(10, 0, 6, 256);
+  rlCtx.fillRect(240, 0, 6, 256);
+  // Crisp yellow dashed center stripes
+  rlCtx.fillStyle = 'rgba(250, 204, 21, 0.88)';
+  rlCtx.fillRect(122, 20, 12, 86);
+  rlCtx.fillRect(122, 148, 12, 86);
   const roadLane = finalizeColorTexture(rlC, 1, 14, maxAniso);
   created.push(roadLane);
 

@@ -69,6 +69,7 @@ class SurvivalAudioEngine {
   private musicTimer: number | null = null;
   private musicStep = 0;
   private screenMode: ScreenMode = 'title';
+  private isTabHidden = false;
 
   private settings: AudioSettings = {
     masterVolume: 1.0,
@@ -141,18 +142,89 @@ class SurvivalAudioEngine {
       this.startAmbienceLoop();
       this.startMusicLoop();
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state === 'suspended' && !this.isTabHidden && this.screenMode !== 'paused') {
       this.ctx.resume().catch(() => {});
     }
   }
 
+  private canPlayGameplayAudio(): boolean {
+    return Boolean(
+      this.ctx &&
+        this.ctx.state === 'running' &&
+        !this.settings.muted &&
+        !this.isTabHidden &&
+        this.screenMode === 'playing',
+    );
+  }
+
+  public handleVisibilityChange(hidden: boolean): void {
+    this.isTabHidden = hidden;
+    if (!this.ctx) return;
+    if (hidden) {
+      this.stopIntroNarration();
+      this.muteBusesImmediately();
+      if (this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+      return;
+    }
+    if (this.screenMode === 'playing' || this.screenMode === 'title') {
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      this.applyVolumes();
+    }
+  }
+
+  public suspendForExit(): void {
+    this.stopIntroNarration();
+    this.muteBusesImmediately();
+    if (this.ctx && this.ctx.state === 'running') {
+      this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  private muteBusesImmediately(): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const buses = [
+      this.menuMusicGain,
+      this.musicGain,
+      this.narrationGain,
+      this.sfxGain,
+      this.weaponGain,
+      this.ambienceGain,
+      this.zombieGain,
+    ];
+    for (const g of buses) {
+      if (g) {
+        g.gain.cancelScheduledValues(t);
+        g.gain.setTargetAtTime(0, t, 0.015);
+      }
+    }
+  }
+
   public setScreenMode(mode: ScreenMode): void {
-    if (this.screenMode === mode) return;
+    const prev = this.screenMode;
     this.screenMode = mode;
-    if (mode === 'title' || mode === 'paused') {
+    if (mode !== 'playing') {
       this.stopIntroNarration();
     }
-    this.applyVolumes();
+    if (mode === 'paused') {
+      this.muteBusesImmediately();
+      if (this.ctx && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+      return;
+    }
+    if (!this.isTabHidden && (mode === 'playing' || mode === 'title' || mode === 'ending')) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    }
+    if (prev !== mode || mode === 'dead' || mode === 'ending') {
+      this.applyVolumes();
+    }
   }
 
   public updateSettings(next: AudioSettings): void {
@@ -175,26 +247,40 @@ class SurvivalAudioEngine {
       return;
     }
     const t = this.ctx.currentTime;
-    const master = this.settings.muted ? 0 : (this.settings.masterVolume ?? 1.0);
+    const master = this.settings.muted || this.isTabHidden ? 0 : (this.settings.masterVolume ?? 1.0);
     const onTitle = this.screenMode === 'title';
+    const inGameplay = this.screenMode === 'playing';
+    const inEnding = this.screenMode === 'ending';
     const duck = this.narrationDucking ? 0.38 : 1.0;
 
-    this.masterGain.gain.setTargetAtTime(master, t, 0.04);
+    this.masterGain.gain.setTargetAtTime(master, t, 0.03);
 
-    // Main Menu Music runs seamlessly on title screen, fades out cleanly once gameplay begins
-    const menuVol = (this.settings.menuMusicVolume ?? 0.62) * 0.56;
-    this.menuMusicGain.gain.setTargetAtTime(onTitle ? menuVol : 0, t, onTitle ? 0.28 : 0.35);
+    // Main Menu Music runs seamlessly on title screen, fades out cleanly once gameplay starts or game pauses
+    const menuVol = onTitle && !this.isTabHidden ? (this.settings.menuMusicVolume ?? 0.62) * 0.54 : 0;
+    this.menuMusicGain.gain.setTargetAtTime(menuVol, t, onTitle ? 0.28 : 0.12);
 
-    // In-game score & ambience are silenced on title screen so horror menu score stands out cleanly
-    const gameMusicTarget = onTitle ? 0 : this.settings.musicVolume * 0.44 * duck;
-    const ambienceTarget = onTitle ? 0 : this.settings.ambienceVolume * 0.38 * duck;
-    this.musicGain.gain.setTargetAtTime(gameMusicTarget, t, 0.14);
-    this.ambienceGain.gain.setTargetAtTime(ambienceTarget, t, 0.14);
+    // Gameplay score, ambience, and combat SFX only sound during active gameplay (plus victory score on ending)
+    const gameMusicTarget = inGameplay || inEnding ? this.settings.musicVolume * 0.44 * duck : 0;
+    const ambienceTarget = inGameplay ? this.settings.ambienceVolume * 0.38 * duck : 0;
+    this.musicGain.gain.setTargetAtTime(gameMusicTarget, t, inGameplay ? 0.14 : 0.05);
+    this.ambienceGain.gain.setTargetAtTime(ambienceTarget, t, inGameplay ? 0.14 : 0.05);
 
-    this.narrationGain.gain.setTargetAtTime((this.settings.narrationVolume ?? 0.95) * 0.98, t, 0.04);
-    this.sfxGain.gain.setTargetAtTime(this.settings.sfxVolume * 0.78, t, 0.04);
-    this.weaponGain.gain.setTargetAtTime((this.settings.weaponVolume ?? this.settings.sfxVolume) * 0.85, t, 0.04);
-    this.zombieGain.gain.setTargetAtTime((this.settings.zombieVolume ?? 0.82) * 0.84, t, 0.04);
+    this.narrationGain.gain.setTargetAtTime(
+      inGameplay ? (this.settings.narrationVolume ?? 0.95) * 0.98 : 0,
+      t,
+      0.03,
+    );
+    this.sfxGain.gain.setTargetAtTime(inGameplay ? this.settings.sfxVolume * 0.78 : 0, t, 0.03);
+    this.weaponGain.gain.setTargetAtTime(
+      inGameplay ? (this.settings.weaponVolume ?? this.settings.sfxVolume) * 0.85 : 0,
+      t,
+      0.03,
+    );
+    this.zombieGain.gain.setTargetAtTime(
+      inGameplay ? (this.settings.zombieVolume ?? 0.82) * 0.84 : 0,
+      t,
+      0.03,
+    );
 
     if (this.bassEQ) {
       const bassNorm = Math.max(0, Math.min(1, this.settings.bassLevel ?? 0.78));
@@ -266,6 +352,7 @@ class SurvivalAudioEngine {
         this.ctx.state !== 'running' ||
         !this.menuMusicGain ||
         this.screenMode !== 'title' ||
+        this.isTabHidden ||
         this.settings.muted
       ) {
         return;
@@ -626,13 +713,7 @@ class SurvivalAudioEngine {
   private startAmbienceDetailLoop(): void {
     if (this.ambienceDetailTimer !== null) return;
     this.ambienceDetailTimer = window.setInterval(() => {
-      if (
-        !this.ctx ||
-        this.ctx.state !== 'running' ||
-        !this.ambienceGain ||
-        this.settings.muted ||
-        this.screenMode !== 'playing'
-      ) {
+      if (!this.ambienceGain || !this.canPlayGameplayAudio() || !this.ctx) {
         return;
       }
       const mix = this.currentAmbienceMix;
@@ -790,7 +871,8 @@ class SurvivalAudioEngine {
         this.ctx.state !== 'running' ||
         !this.musicGain ||
         this.settings.muted ||
-        this.screenMode === 'title'
+        this.isTabHidden ||
+        (this.screenMode !== 'playing' && this.screenMode !== 'ending')
       ) {
         return;
       }
@@ -805,9 +887,9 @@ class SurvivalAudioEngine {
     osc.type = 'sine';
     osc.frequency.setValueAtTime(startHz, time);
     osc.frequency.exponentialRampToValueAtTime(Math.max(24, endHz), time + dur);
-    g.gain.setValueAtTime(0.001, time);
-    g.gain.linearRampToValueAtTime(vol, time + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(vol, time + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
     osc.connect(g);
     g.connect(dest);
     osc.start(time);
@@ -896,7 +978,7 @@ class SurvivalAudioEngine {
 
   public playWeaponFire(weaponId: WeaponId, category?: string): void {
     const dest = this.weaponGain || this.sfxGain;
-    if (!this.ctx || !dest || !this.noiseBuffer || this.settings.muted) return;
+    if (!this.ctx || !dest || !this.noiseBuffer || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
 
     if (weaponId === 'pickaxe' || category === 'tool') {
@@ -958,7 +1040,7 @@ class SurvivalAudioEngine {
   }
 
   public playExplosion(heavy = true): void {
-    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playSubKick(heavy ? 0.72 : 0.5, 120, 28, heavy ? 0.48 : 0.3, this.sfxGain, t);
     const noise = this.ctx.createBufferSource();
@@ -978,7 +1060,7 @@ class SurvivalAudioEngine {
   }
 
   public playDash(): void {
-    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playSubKick(0.26, 150, 55, 0.12, this.sfxGain, t);
     const noise = this.ctx.createBufferSource();
@@ -998,14 +1080,14 @@ class SurvivalAudioEngine {
   }
 
   public playGrenadeThrow(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playNote(260, 0.08, 'triangle', 0.18, this.sfxGain, t);
     this.playNote(420, 0.09, 'sine', 0.14, this.sfxGain, t + 0.04);
   }
 
   public playZap(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playNote(920, 0.07, 'sawtooth', 0.14, this.sfxGain, t);
     this.playNote(640, 0.09, 'square', 0.12, this.sfxGain, t + 0.04);
@@ -1013,7 +1095,7 @@ class SurvivalAudioEngine {
   }
 
   public playKillCombo(tier: number): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     const base = 360 + Math.min(4, tier) * 80;
     this.playNote(base, 0.09, 'triangle', 0.16, this.sfxGain, t);
@@ -1021,13 +1103,13 @@ class SurvivalAudioEngine {
   }
 
   public playSlowMoPulse(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playSubKick(0.65, 95, 26, 0.65, this.sfxGain, t);
   }
 
   public playBikeRev(speedNorm: number): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     const freq = 58 + Math.max(0, Math.min(1, speedNorm)) * 54;
     this.playNote(freq, 0.14, 'sawtooth', 0.11, this.sfxGain, t);
@@ -1035,7 +1117,7 @@ class SurvivalAudioEngine {
   }
 
   public playBossWarning(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playSubKick(0.55, 98, 34, 0.36, this.sfxGain, t);
     this.playNote(146.8, 0.22, 'sawtooth', 0.26, this.sfxGain, t);
@@ -1044,7 +1126,7 @@ class SurvivalAudioEngine {
   }
 
   public playWorldEventAlert(dramatic = false): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     if (dramatic) {
       this.playSubKick(0.45, 110, 38, 0.3, this.sfxGain, t);
@@ -1059,14 +1141,14 @@ class SurvivalAudioEngine {
   }
 
   public playReload(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playNote(320, 0.06, 'square', 0.12, this.sfxGain, t);
     this.playNote(520, 0.07, 'square', 0.14, this.sfxGain, t + 0.14);
   }
 
   public playFootstep(sprinting: boolean): void {
-    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
@@ -1084,7 +1166,7 @@ class SurvivalAudioEngine {
   }
 
   public playHitEnemy(heavy = false): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playNote(heavy ? 110 : 185, 0.08, 'triangle', heavy ? 0.3 : 0.18, this.sfxGain, t);
     if (heavy) {
@@ -1093,7 +1175,7 @@ class SurvivalAudioEngine {
   }
 
   public playPlayerHurt(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playSubKick(0.32, 120, 42, 0.16, this.sfxGain, t);
     this.playNote(130, 0.18, 'sawtooth', 0.28, this.sfxGain, t);
@@ -1105,7 +1187,7 @@ class SurvivalAudioEngine {
 
   public playZombieGroan(category: EnemyCategory = 'normal'): void {
     const dest = this.zombieGain || this.sfxGain;
-    if (!this.ctx || !dest || this.settings.muted) return;
+    if (!this.ctx || !dest || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     const variant = Math.floor(Math.random() * 3);
     const osc = this.ctx.createOscillator();
@@ -1143,7 +1225,7 @@ class SurvivalAudioEngine {
 
   public playZombieAttack(category: EnemyCategory): void {
     const dest = this.zombieGain || this.sfxGain;
-    if (!this.ctx || !dest || this.settings.muted) return;
+    if (!this.ctx || !dest || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     const pitchMod = 0.9 + Math.random() * 0.22;
 
@@ -1159,7 +1241,7 @@ class SurvivalAudioEngine {
 
   public playZombieDeath(category: EnemyCategory): void {
     const dest = this.zombieGain || this.sfxGain;
-    if (!this.ctx || !dest || this.settings.muted) return;
+    if (!this.ctx || !dest || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     const variant = Math.floor(Math.random() * 4);
     const pitchJitter = 0.88 + Math.random() * 0.24;
@@ -1297,7 +1379,7 @@ class SurvivalAudioEngine {
   }
 
   public playChestOpen(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playNote(440, 0.14, 'triangle', 0.22, this.sfxGain, t);
     this.playNote(554.3, 0.14, 'triangle', 0.22, this.sfxGain, t + 0.09);
@@ -1305,7 +1387,7 @@ class SurvivalAudioEngine {
   }
 
   public playLevelUp(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (!this.ctx || !this.sfxGain || !this.canPlayGameplayAudio()) return;
     const t = this.ctx.currentTime;
     this.playSubKick(0.36, 110, 44, 0.26, this.sfxGain, t);
     [392, 493.8, 587.3, 784].forEach((freq, idx) => {
@@ -1314,8 +1396,12 @@ class SurvivalAudioEngine {
   }
 
   public playUiClick(): void {
-    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
-    this.playNote(640, 0.045, 'sine', 0.1, this.sfxGain, this.ctx.currentTime);
+    if (!this.ctx || !this.sfxGain || this.settings.muted || this.isTabHidden || this.screenMode === 'paused') return;
+    if (this.ctx.state !== 'running') return;
+    // Play quiet subtle click via masterGain so it still responds crisply on Title screen too
+    const dest = this.screenMode === 'title' ? this.masterGain : this.sfxGain;
+    if (!dest) return;
+    this.playNote(640, 0.045, 'sine', 0.075, dest, this.ctx.currentTime);
   }
 
   public dispose(): void {

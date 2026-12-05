@@ -33,10 +33,13 @@ import {
   animateZombie,
   applyArmourVisual,
   createAllyModel,
+  createBossCrescentMesh,
   createDropGeometries,
+  createDungeonBossModel,
   createEarlyMiniBossModel,
   createMutantBossModel,
   createProjectileGeometries,
+  createRootSnareMesh,
   createSurvivorModel,
   createThrowableModel,
   createWanderingMerchantModel,
@@ -48,6 +51,7 @@ import {
   triggerDashAnimation,
   triggerEquipAnimation,
   triggerZombieAttackAnimation,
+  updateHumanoidEyeGlow,
 } from './models';
 import { clearSavedGame, loadSavedGame, saveGameSafe } from './saveSystem';
 import {
@@ -123,15 +127,18 @@ const _rayDir = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _cSky = new THREE.Color();
 const _cHemiSky = new THREE.Color();
+const _cHemiGround = new THREE.Color();
 const _cKey = new THREE.Color();
+const _cRim = new THREE.Color();
 const _cLerpA = new THREE.Color();
 const _cLerpB = new THREE.Color();
-const _cRainSky = new THREE.Color(0x1b2938);
-const _cRainKey = new THREE.Color(0x7ea6cc);
-const _cRainHemi = new THREE.Color(0x5b7fa3);
-const _cSandSky = new THREE.Color(0x523b24);
-const _cSandKey = new THREE.Color(0xe3a857);
-const _cSandHemi = new THREE.Color(0xc28e54);
+const _cRainDaySky = new THREE.Color(0x5d7a96);
+const _cRainNightSky = new THREE.Color(0x101c2d);
+const _cRainKey = new THREE.Color(0xb4cde6);
+const _cRainHemi = new THREE.Color(0x90aec9);
+const _cSandSky = new THREE.Color(0x7c5d3a);
+const _cSandKey = new THREE.Color(0xf0b868);
+const _cSandHemi = new THREE.Color(0xd29c5e);
 
 const INTRO_LINES: readonly string[] = [
   'Days after the outbreak, the highway outside the valley fell silent...',
@@ -176,6 +183,24 @@ interface EnemyEntity {
   burnTick?: number;
   chillTimer?: number;
   telegraphRing?: THREE.Mesh;
+  bossKind?: ZoneId;
+  specialCooldown?: number;
+  specialPhaseTimer?: number;
+  specialTickTimer?: number;
+  specialKind?:
+    | 'none'
+    | 'spin'
+    | 'crescent'
+    | 'lava_spit'
+    | 'rootbind'
+    | 'frostbeam'
+    | 'frost_nova'
+    | 'crystal_barrage'
+    | 'acid_lob'
+    | 'thunder_bolt';
+  specialTargetX?: number;
+  specialTargetZ?: number;
+  specialRing?: THREE.Mesh;
 }
 
 interface WorldDamagePopup {
@@ -314,11 +339,18 @@ export class GameEngine {
   private footstepTimer = 0;
   private playerHitFlash = 0;
 
-  // Camera state
+  // Camera state (Y-axis horizontal orbit ONLY; X pitch & Z roll locked)
   private camPos = new THREE.Vector3(0, 15, 16);
   private camShake = 0;
   private hitstopTimer = 0;
   private titleOrbitAngle = 0;
+  private readonly camPitch = 0.72;
+  private camYaw = 0;
+  private camZoom = 1.0;
+  private camDragPointerId: number | null = null;
+  private camDragLastX = 0;
+  private touchDragLastX: number | null = null;
+  private pinchLastDist: number | null = null;
 
   // Input state
   private keys = new Set<string>();
@@ -398,12 +430,17 @@ export class GameEngine {
   private lastLitWeatherInt = -1;
   private lastLitBloodMoon = false;
   private lastLitCured = false;
+  private keyLightOffsetX = 12;
+  private keyLightOffsetY = 34;
+  private keyLightOffsetZ = 14;
 
   // Dodge Dash, Throwables, Combo, Slow-Mo, Traps, Bike, Garden, Arena, Encounters
   private dashTimer = 0;
   private dashCooldown = 0;
   private readonly dashMaxCooldown = 1.45;
   private invulnTimer = 0;
+  private onDungeonClearedExitCb?: (clearedZone: ZoneId) => void;
+  private pausedByExternalOverlay = false;
   private dashDirX = 0;
   private dashDirZ = 1;
   private comboCount = 0;
@@ -429,6 +466,42 @@ export class GameEngine {
   private ambientZoneLabel = 'Survival Camp & Hearth';
   private arenaWave = 0;
   private arenaWaveDelay = 0;
+  private playerRootTimer = 0;
+  private playerRootMesh: THREE.Group | null = null;
+  private enemyHazardPools: {
+    x: number;
+    z: number;
+    radius: number;
+    remaining: number;
+    tickTimer: number;
+    damage: number;
+    colorHex: number;
+    mesh: THREE.Mesh;
+  }[] = [];
+  private enemyCrescents: {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vz: number;
+    remaining: number;
+    radius: number;
+    damage: number;
+    mesh: THREE.Mesh;
+    hitPlayer: boolean;
+  }[] = [];
+  private enemyBeams: {
+    x: number;
+    z: number;
+    yaw: number;
+    length: number;
+    chargeTimer: number;
+    activeTimer: number;
+    damage: number;
+    tickTimer: number;
+    mesh: THREE.Mesh;
+    telegraphMesh: THREE.Mesh;
+  }[] = [];
 
   private timer = new THREE.Timer();
   private frameId = 0;
@@ -463,15 +536,15 @@ export class GameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.32;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && initSettings.graphicsDetail.shadows;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x161d24);
-    this.scene.fog = new THREE.FogExp2(0x161d24, 0.014);
+    this.scene.background = new THREE.Color(0x7ec9fb);
+    this.scene.fog = new THREE.FogExp2(0x93d5fc, 0.0046);
 
     const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(44, aspect, 0.2, 240);
@@ -481,11 +554,11 @@ export class GameEngine {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.hemiLight = new THREE.HemisphereLight(0x88b4d8, 0x3b3328, 0.78);
+    this.hemiLight = new THREE.HemisphereLight(0xe4f4ff, 0x7a9254, 1.54);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffdfb8, 1.85);
-    this.keyLight.position.set(18, 28, 14);
+    this.keyLight = new THREE.DirectionalLight(0xfff6e0, 3.5);
+    this.keyLight.position.set(12, 34, 14);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.set(1024, 1024);
     const d = 24;
@@ -594,7 +667,7 @@ export class GameEngine {
       });
     }
 
-    this.save = loadSavedGame() ?? createInitialSaveData();
+    this.save = initialSave;
     this.refreshSettingsCache();
     audioEngine.updateSettings(this.save.audio);
     audioEngine.setScreenMode(this.screen);
@@ -638,6 +711,10 @@ export class GameEngine {
 
   public setContextLostHandler(cb: (lost: boolean) => void): void {
     this.onContextLostCb = cb;
+  }
+
+  public setDungeonClearedExitHandler(cb: (clearedZone: ZoneId) => void): void {
+    this.onDungeonClearedExitCb = cb;
   }
 
   public startNewGame(): void {
@@ -754,12 +831,61 @@ export class GameEngine {
     audioEngine.unlock();
     this.save.playerHp = this.save.playerMaxHp;
     this.save.currentZone = 'overworld';
+    this.playerModel.deathTimer = 0;
+    this.playerModel.hips.rotation.set(0, 0, 0);
     this.loadZone('overworld');
     this.screen = 'playing';
     audioEngine.setScreenMode('playing');
     this.notify('Recovered at Survival Base Medical Bay.', 'blue');
     saveGameSafe(this.save);
     this.emitHud();
+  }
+
+  public reviveInPlace(): void {
+    audioEngine.unlock();
+    this.save.playerHp = this.save.playerMaxHp;
+    this.playerModel.deathTimer = 0;
+    this.playerModel.hips.rotation.set(0, 0, 0);
+    this.invulnTimer = 2.8;
+    this.clearHeldInputs();
+    this.screen = 'playing';
+    audioEngine.setScreenMode('playing');
+    this.notify('Field Revive activated — back in action with full HP!', 'emerald');
+    saveGameSafe(this.save);
+    this.emitHud();
+  }
+
+  public grantEmergencySupplyDrop(): void {
+    this.save.inventory.ammoReserve += 60;
+    this.save.inventory.medkits += 1;
+    audioEngine.playChestOpen();
+    this.notify('Emergency Supply Drop: +60 Ammo & +1 Medkit!', 'emerald');
+    saveGameSafe(this.save);
+    this.emitHud();
+  }
+
+  public suspendForExternalOverlay(): void {
+    this.clearHeldInputs();
+    audioEngine.handleVisibilityChange(true);
+    if (this.screen === 'playing') {
+      this.pausedByExternalOverlay = true;
+      this.screen = 'paused';
+      audioEngine.setScreenMode('paused');
+      saveGameSafe(this.save);
+      this.emitHud();
+    }
+  }
+
+  public resumeFromExternalOverlay(): void {
+    audioEngine.handleVisibilityChange(false);
+    if (this.pausedByExternalOverlay) {
+      this.pausedByExternalOverlay = false;
+      if (this.screen === 'paused') {
+        this.screen = 'playing';
+        audioEngine.setScreenMode('playing');
+        this.emitHud();
+      }
+    }
   }
 
   public setTouchJoystick(x: number, y: number): void {
@@ -989,8 +1115,12 @@ export class GameEngine {
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) mz += 1;
     const len = Math.hypot(mx, mz);
     if (len > 0.15) {
-      this.dashDirX = mx / len;
-      this.dashDirZ = mz / len;
+      const nx = mx / len;
+      const nz = mz / len;
+      const cosY = Math.cos(this.camYaw);
+      const sinY = Math.sin(this.camYaw);
+      this.dashDirX = nx * cosY + nz * sinY;
+      this.dashDirZ = -nx * sinY + nz * cosY;
     } else {
       this.dashDirX = Math.sin(this.pyaw);
       this.dashDirZ = Math.cos(this.pyaw);
@@ -1000,6 +1130,14 @@ export class GameEngine {
     this.dashTimer = 0.21;
     this.invulnTimer = 0.36;
     this.dashCooldown = this.dashMaxCooldown;
+    if (this.playerRootTimer > 0) {
+      this.playerRootTimer = 0;
+      if (this.playerRootMesh) {
+        this.scene.remove(this.playerRootMesh);
+        this.playerRootMesh = null;
+      }
+      this.notify('Dashed free from Rootbind!', 'emerald');
+    }
     triggerDashAnimation(this.playerModel);
     this.spawnBurst(this.px, 0.4, this.pz, 0x38bdf8, 12);
     audioEngine.playDash();
@@ -1539,6 +1677,12 @@ export class GameEngine {
   }
 
   public enterZone(zone: ZoneId): boolean {
+    const prevZone = this.save.currentZone;
+    const exitedClearedDungeon =
+      zone === 'overworld' &&
+      prevZone.startsWith('dungeon_') &&
+      Boolean(this.save.story.bossesDefeated[prevZone]);
+
     if (zone !== 'overworld') {
       const d = DUNGEONS.find((dn) => dn.id === zone);
       if (d && this.save.playerLevel < d.requiredLevel) {
@@ -1551,6 +1695,9 @@ export class GameEngine {
     this.notify(`Entered ${getZoneDisplayName(zone)}`, 'blue');
     saveGameSafe(this.save);
     this.emitHud();
+    if (exitedClearedDungeon) {
+      this.onDungeonClearedExitCb?.(prevZone);
+    }
     return true;
   }
 
@@ -1992,6 +2139,11 @@ export class GameEngine {
     this.enemies.forEach((e) => {
       this.scene.remove(e.model.root);
       if (e.telegraphRing) this.scene.remove(e.telegraphRing);
+      if (e.specialRing) {
+        this.scene.remove(e.specialRing);
+        e.specialRing.geometry.dispose();
+        (e.specialRing.material as THREE.Material).dispose();
+      }
     });
     this.enemies = [];
     this.dyingEnemies.forEach((d) => this.scene.remove(d.model.root));
@@ -2136,22 +2288,38 @@ export class GameEngine {
     );
     this.ambientZoneLabel = initAmb.label;
     audioEngine.setLocalizedAmbience(initAmb, zone === 'overworld' ? initNight : true);
+    this.keyLight.position.set(
+      this.px + this.keyLightOffsetX,
+      this.keyLightOffsetY,
+      this.pz + this.keyLightOffsetZ,
+    );
+    this.keyLight.target.position.set(this.px, 0, this.pz);
+  }
+
+  private getEnemyEyeGlowFactor(): number {
+    if (this.save.currentZone !== 'overworld') return 1.0;
+    if (this.save.worldEvents?.activeEvent?.id === 'blood_moon') return 1.0;
+    const h = this.save.worldTimeHours;
+    if (h >= 19.6 || h < 5.0) return 1.0;
+    if (h >= 5.0 && h < 7.8) return THREE.MathUtils.lerp(1.0, 0.16, (h - 5.0) / 2.8);
+    if (h >= 16.5 && h < 19.6) return THREE.MathUtils.lerp(0.16, 1.0, (h - 16.5) / 3.1);
+    return 0.16;
   }
 
   private applyZoneAtmosphere(zone: ZoneId): void {
     const theme: Record<ZoneId, { bg: number; fog: number; hSky: number; hGnd: number; hInt: number; kCol: number; kInt: number }> = {
-      overworld: { bg: 0x161d24, fog: 0.014, hSky: 0x88b4d8, hGnd: 0x3b3328, hInt: 0.78, kCol: 0xffdfb8, kInt: 1.85 },
-      dungeon_crystals: { bg: 0x0b121e, fog: 0.022, hSky: 0x38bdf8, hGnd: 0x0f172a, hInt: 0.72, kCol: 0x7dd3fc, kInt: 1.45 },
-      dungeon_underworld: { bg: 0x130b1c, fog: 0.023, hSky: 0xa855f7, hGnd: 0x1e1b24, hInt: 0.68, kCol: 0xd8b4fe, kInt: 1.38 },
-      dungeon_hell: { bg: 0x210d09, fog: 0.022, hSky: 0xf97316, hGnd: 0x450a0a, hInt: 0.82, kCol: 0xfdba74, kInt: 1.65 },
-      dungeon_frost: { bg: 0x0d1f2d, fog: 0.02, hSky: 0x67e8f9, hGnd: 0x163242, hInt: 0.84, kCol: 0xe0f2fe, kInt: 1.65 },
-      dungeon_forest: { bg: 0x0a1c11, fog: 0.021, hSky: 0x4ade80, hGnd: 0x122616, hInt: 0.76, kCol: 0x86efac, kInt: 1.5 },
-      dungeon_biovault: { bg: 0x0a1c1e, fog: 0.021, hSky: 0x2dd4bf, hGnd: 0x0c1b1d, hInt: 0.75, kCol: 0x99f6e4, kInt: 1.48 },
-      dungeon_tomb: { bg: 0x1d160c, fog: 0.02, hSky: 0xfbbf24, hGnd: 0x261d0f, hInt: 0.76, kCol: 0xfde68a, kInt: 1.62 },
-      dungeon_stormfall: { bg: 0x0e1a2b, fog: 0.019, hSky: 0x38bdf8, hGnd: 0x152238, hInt: 0.8, kCol: 0xbae6fd, kInt: 1.7 },
-      dungeon_void: { bg: 0x120e24, fog: 0.02, hSky: 0xc084fc, hGnd: 0x1a1530, hInt: 0.78, kCol: 0xe9d5ff, kInt: 1.6 },
-      dungeon_sanctuary: { bg: 0x1a150b, fog: 0.016, hSky: 0xfde047, hGnd: 0x241d0c, hInt: 0.88, kCol: 0xfef08a, kInt: 1.95 },
-      arena: { bg: 0x180e13, fog: 0.016, hSky: 0xfb7185, hGnd: 0x241219, hInt: 0.8, kCol: 0xfecdd3, kInt: 1.78 },
+      overworld: { bg: 0x7ec9fb, fog: 0.0046, hSky: 0xe4f4ff, hGnd: 0x7a9254, hInt: 1.54, kCol: 0xfff6e0, kInt: 3.5 },
+      dungeon_crystals: { bg: 0x16243b, fog: 0.014, hSky: 0x7dd3fc, hGnd: 0x1e293b, hInt: 1.05, kCol: 0xbae6fd, kInt: 2.0 },
+      dungeon_underworld: { bg: 0x221333, fog: 0.015, hSky: 0xc084fc, hGnd: 0x2d243b, hInt: 0.98, kCol: 0xe9d5ff, kInt: 1.85 },
+      dungeon_hell: { bg: 0x38150f, fog: 0.014, hSky: 0xfb923c, hGnd: 0x5c1912, hInt: 1.08, kCol: 0xfed7aa, kInt: 2.15 },
+      dungeon_frost: { bg: 0x19384f, fog: 0.013, hSky: 0xa5f3fc, hGnd: 0x264b61, hInt: 1.12, kCol: 0xf0f9ff, kInt: 2.15 },
+      dungeon_forest: { bg: 0x143320, fog: 0.014, hSky: 0x86efac, hGnd: 0x234229, hInt: 1.06, kCol: 0xbbf7d0, kInt: 2.0 },
+      dungeon_biovault: { bg: 0x133338, fog: 0.014, hSky: 0x5eead4, hGnd: 0x1a383c, hInt: 1.04, kCol: 0xccfbf1, kInt: 1.98 },
+      dungeon_tomb: { bg: 0x332614, fog: 0.013, hSky: 0xfcd34d, hGnd: 0x42321b, hInt: 1.06, kCol: 0xfef08a, kInt: 2.1 },
+      dungeon_stormfall: { bg: 0x172b47, fog: 0.013, hSky: 0x7dd3fc, hGnd: 0x233654, hInt: 1.08, kCol: 0xe0f2fe, kInt: 2.15 },
+      dungeon_void: { bg: 0x1d163b, fog: 0.014, hSky: 0xd8b4fe, hGnd: 0x2a214a, hInt: 1.05, kCol: 0xf3e8ff, kInt: 2.05 },
+      dungeon_sanctuary: { bg: 0x2b2412, fog: 0.011, hSky: 0xfef08a, hGnd: 0x383018, hInt: 1.15, kCol: 0xfef9c3, kInt: 2.35 },
+      arena: { bg: 0x29151d, fog: 0.011, hSky: 0xfda4af, hGnd: 0x381d27, hInt: 1.08, kCol: 0xffe4e6, kInt: 2.2 },
     };
 
     const cfg = theme[zone] ?? theme.overworld;
@@ -2163,6 +2331,12 @@ export class GameEngine {
     this.hemiLight.intensity = cfg.hInt;
     this.keyLight.color.setHex(cfg.kCol);
     this.keyLight.intensity = cfg.kInt;
+    this.rimLight.color.setHex(0x60a5fa);
+    this.rimLight.intensity = 0.55;
+    this.renderer.toneMappingExposure = 1.14;
+    this.keyLightOffsetX = 16;
+    this.keyLightOffsetY = 28;
+    this.keyLightOffsetZ = 14;
 
     if (zone === 'overworld') {
       this.applyDayNightLighting();
@@ -2180,7 +2354,7 @@ export class GameEngine {
   private applyDayNightLighting(): void {
     if (this.save.currentZone !== 'overworld') return;
 
-    const h = this.save.worldTimeHours;
+    const h = ((this.save.worldTimeHours % 24) + 24) % 24;
     const isBm = this.save.worldEvents?.activeEvent?.id === 'blood_moon';
     const cured = Boolean(this.save.story.worldCured);
 
@@ -2201,28 +2375,39 @@ export class GameEngine {
 
     if (cured) {
       const fog = this.scene.fog as THREE.FogExp2 | null;
-      _cSky.setHex(0x3b6375);
-      _cKey.setHex(0xfff1d6);
-      _cHemiSky.setHex(0xbae6fd);
-      let keyInt = 2.15;
-      let hemiInt = 1.05;
-      let fogDens = 0.009;
+      _cSky.setHex(0x7ccbfa);
+      _cKey.setHex(0xfff9e6);
+      _cHemiSky.setHex(0xe8f6ff);
+      _cHemiGround.setHex(0x799658);
+      _cRim.setHex(0xfff1d0);
+      let keyInt = 3.6;
+      let hemiInt = 1.58;
+      let rimInt = 0.78;
+      let fogDens = 0.0044;
+      let exposure = 1.38;
+      this.keyLightOffsetX = 11;
+      this.keyLightOffsetY = 36;
+      this.keyLightOffsetZ = 12;
+
       if (this.weatherIntensity > 0.01 && this.visualWeather !== 'clear') {
         const wFactor = this.weatherIntensity;
         if (this.visualWeather === 'rain') {
-          _cSky.lerp(_cRainSky, 0.55 * wFactor);
-          _cKey.lerp(_cRainKey, 0.52 * wFactor);
-          _cHemiSky.lerp(_cRainHemi, 0.5 * wFactor);
-          keyInt *= 1 - 0.3 * wFactor;
-          hemiInt *= 1 - 0.12 * wFactor;
-          fogDens += 0.011 * wFactor;
+          _cSky.lerp(_cRainDaySky, 0.55 * wFactor);
+          _cKey.lerp(_cRainKey, 0.45 * wFactor);
+          _cHemiSky.lerp(_cRainHemi, 0.4 * wFactor);
+          keyInt *= 1 - 0.28 * wFactor;
+          hemiInt *= 1 - 0.1 * wFactor;
+          rimInt *= 1 - 0.15 * wFactor;
+          fogDens += 0.006 * wFactor;
+          exposure -= 0.06 * wFactor;
         } else {
-          _cSky.lerp(_cSandSky, 0.72 * wFactor);
-          _cKey.lerp(_cSandKey, 0.68 * wFactor);
-          _cHemiSky.lerp(_cSandHemi, 0.62 * wFactor);
-          keyInt *= 1 - 0.35 * wFactor;
-          hemiInt *= 1 - 0.16 * wFactor;
-          fogDens += 0.024 * wFactor;
+          _cSky.lerp(_cSandSky, 0.65 * wFactor);
+          _cKey.lerp(_cSandKey, 0.6 * wFactor);
+          _cHemiSky.lerp(_cSandHemi, 0.55 * wFactor);
+          keyInt *= 1 - 0.28 * wFactor;
+          hemiInt *= 1 - 0.12 * wFactor;
+          fogDens += 0.014 * wFactor;
+          exposure -= 0.08 * wFactor;
         }
       }
       (this.scene.background as THREE.Color).copy(_cSky);
@@ -2231,94 +2416,216 @@ export class GameEngine {
         fog.density = fogDens;
       }
       this.hemiLight.color.copy(_cHemiSky);
+      this.hemiLight.groundColor.copy(_cHemiGround);
       this.hemiLight.intensity = hemiInt;
       this.keyLight.color.copy(_cKey);
       this.keyLight.intensity = keyInt;
+      this.rimLight.color.copy(_cRim);
+      this.rimLight.intensity = rimInt;
+      this.renderer.toneMappingExposure = exposure;
       return;
     }
 
     // Blood Moon Event Override (cleanly reverts when event ends!)
     if (isBm) {
-      const bmSky = 0x24070d;
+      const bmSky = 0x3b0b16;
       (this.scene.background as THREE.Color).setHex(bmSky);
       const fog = this.scene.fog as THREE.FogExp2 | null;
       if (fog) {
         fog.color.setHex(bmSky);
         fog.density =
-          0.017 +
+          0.0135 +
           (this.visualWeather === 'sandstorm'
-            ? 0.014 * this.weatherIntensity
+            ? 0.012 * this.weatherIntensity
             : this.visualWeather === 'rain'
-            ? 0.007 * this.weatherIntensity
+            ? 0.006 * this.weatherIntensity
             : 0);
       }
-      this.hemiLight.color.setHex(0x991b1b);
-      this.hemiLight.intensity = 0.58;
-      this.keyLight.color.setHex(0xf87171);
-      this.keyLight.intensity = 1.28;
+      this.hemiLight.color.setHex(0xdc2626);
+      this.hemiLight.groundColor.setHex(0x280d14);
+      this.hemiLight.intensity = 0.78;
+      this.keyLight.color.setHex(0xfca5a5);
+      this.keyLight.intensity = 1.62;
+      this.rimLight.color.setHex(0xef4444);
+      this.rimLight.intensity = 0.55;
+      this.renderer.toneMappingExposure = 1.06;
+      this.keyLightOffsetX = 14;
+      this.keyLightOffsetY = 28;
+      this.keyLightOffsetZ = 14;
       return;
     }
 
-    let keyInt = 1.85;
-    let hemiInt = 0.8;
-    let fogDens = 0.013;
-
-    if (h >= 5.5 && h < 8.5) {
-      const t = (h - 5.5) / 3.0;
-      _cSky.setHex(0x0c1320).lerp(_cLerpA.setHex(0x2d3f50), t);
-      _cKey.setHex(0x6366f1).lerp(_cLerpB.setHex(0xffcfa0), t);
-      _cHemiSky.setHex(0x334155).lerp(_cLerpA.setHex(0x93c5fd), t);
-      keyInt = THREE.MathUtils.lerp(0.65, 1.85, t);
-      hemiInt = THREE.MathUtils.lerp(0.45, 0.82, t);
-      fogDens = THREE.MathUtils.lerp(0.019, 0.012, t);
-    } else if (h >= 8.5 && h < 16.5) {
-      _cSky.setHex(0x2f4458);
-      _cKey.setHex(0xffe7c4);
-      _cHemiSky.setHex(0x93c5fd);
-      keyInt = 2.0;
-      hemiInt = 0.88;
-      fogDens = 0.011;
-    } else if (h >= 16.5 && h < 18.0) {
-      const t = (h - 16.5) / 1.5;
-      _cSky.setHex(0x2f4458).lerp(_cLerpA.setHex(0x3f2e38), t);
-      _cKey.setHex(0xffe7c4).lerp(_cLerpB.setHex(0xfbbf24), t);
-      _cHemiSky.setHex(0x93c5fd).lerp(_cLerpA.setHex(0xfdba74), t);
-      keyInt = THREE.MathUtils.lerp(2.0, 1.55, t);
-      hemiInt = THREE.MathUtils.lerp(0.88, 0.72, t);
-      fogDens = THREE.MathUtils.lerp(0.011, 0.014, t);
-    } else if (h >= 18.0 && h < 19.5) {
-      const t = (h - 18.0) / 1.5;
-      _cSky.setHex(0x3f2e38).lerp(_cLerpA.setHex(0x0c1320), t);
-      _cKey.setHex(0xf97316).lerp(_cLerpB.setHex(0x64748b), t);
-      _cHemiSky.setHex(0xfb923c).lerp(_cLerpA.setHex(0x334155), t);
-      keyInt = THREE.MathUtils.lerp(1.55, 0.62, t);
-      hemiInt = THREE.MathUtils.lerp(0.72, 0.4, t);
-      fogDens = THREE.MathUtils.lerp(0.014, 0.02, t);
-    } else {
-      _cSky.setHex(0x090f1a);
-      _cKey.setHex(0x7096c8);
-      _cHemiSky.setHex(0x2b3a54);
-      keyInt = 0.58;
-      hemiInt = 0.38;
-      fogDens = 0.02;
+    // Continuous smooth keyframe interpolation for Overworld Day/Night cycle
+    interface LightKeyframe {
+      hour: number;
+      sky: number;
+      hemiSky: number;
+      hemiGround: number;
+      hemiInt: number;
+      keyCol: number;
+      keyInt: number;
+      rimCol: number;
+      rimInt: number;
+      fogDens: number;
+      exposure: number;
     }
 
+    const nightFrame: LightKeyframe = {
+      hour: 0,
+      sky: 0x0a1322,
+      hemiSky: 0x2d4870,
+      hemiGround: 0x131b26,
+      hemiInt: 0.56,
+      keyCol: 0x8ab4f8,
+      keyInt: 0.78,
+      rimCol: 0x5b8ce6,
+      rimInt: 0.52,
+      fogDens: 0.0155,
+      exposure: 1.04,
+    };
+
+    const keyframes: LightKeyframe[] = [
+      nightFrame,
+      { ...nightFrame, hour: 4.8 },
+      {
+        hour: 5.5,
+        sky: 0x364a6e,
+        hemiSky: 0x7c93b8,
+        hemiGround: 0x2b362b,
+        hemiInt: 0.88,
+        keyCol: 0xffb478,
+        keyInt: 1.55,
+        rimCol: 0x93c5fd,
+        rimInt: 0.62,
+        fogDens: 0.011,
+        exposure: 1.16,
+      },
+      {
+        hour: 7.2,
+        sky: 0x68b6f2,
+        hemiSky: 0xd2ecff,
+        hemiGround: 0x5d7644,
+        hemiInt: 1.35,
+        keyCol: 0xffe9bf,
+        keyInt: 2.95,
+        rimCol: 0xffe4b5,
+        rimInt: 0.74,
+        fogDens: 0.0062,
+        exposure: 1.3,
+      },
+      {
+        hour: 8.5,
+        sky: 0x7ec9fb,
+        hemiSky: 0xe4f4ff,
+        hemiGround: 0x7a9254,
+        hemiInt: 1.56,
+        keyCol: 0xfff6e0,
+        keyInt: 3.55,
+        rimCol: 0xfff1d0,
+        rimInt: 0.78,
+        fogDens: 0.0046,
+        exposure: 1.36,
+      },
+      {
+        hour: 16.2,
+        sky: 0x7ec9fb,
+        hemiSky: 0xe4f4ff,
+        hemiGround: 0x7a9254,
+        hemiInt: 1.56,
+        keyCol: 0xfff6e0,
+        keyInt: 3.55,
+        rimCol: 0xfff1d0,
+        rimInt: 0.78,
+        fogDens: 0.0046,
+        exposure: 1.36,
+      },
+      {
+        hour: 17.6,
+        sky: 0xc28a72,
+        hemiSky: 0xffe0c2,
+        hemiGround: 0x6b563c,
+        hemiInt: 1.24,
+        keyCol: 0xffc875,
+        keyInt: 2.65,
+        rimCol: 0xffc088,
+        rimInt: 0.68,
+        fogDens: 0.0072,
+        exposure: 1.28,
+      },
+      {
+        hour: 18.7,
+        sky: 0x7c485c,
+        hemiSky: 0xfba67a,
+        hemiGround: 0x422d2c,
+        hemiInt: 0.92,
+        keyCol: 0xfb853c,
+        keyInt: 1.65,
+        rimCol: 0xfb923c,
+        rimInt: 0.58,
+        fogDens: 0.0108,
+        exposure: 1.15,
+      },
+      { ...nightFrame, hour: 19.7 },
+      { ...nightFrame, hour: 24.0 },
+    ];
+
+    let kfA = keyframes[0];
+    let kfB = keyframes[keyframes.length - 1];
+    for (let i = 0; i < keyframes.length - 1; i++) {
+      if (h >= keyframes[i].hour && h <= keyframes[i + 1].hour) {
+        kfA = keyframes[i];
+        kfB = keyframes[i + 1];
+        break;
+      }
+    }
+    const span = Math.max(0.0001, kfB.hour - kfA.hour);
+    const t = THREE.MathUtils.smoothstep((h - kfA.hour) / span, 0, 1);
+
+    _cSky.setHex(kfA.sky).lerp(_cLerpA.setHex(kfB.sky), t);
+    _cHemiSky.setHex(kfA.hemiSky).lerp(_cLerpA.setHex(kfB.hemiSky), t);
+    _cHemiGround.setHex(kfA.hemiGround).lerp(_cLerpA.setHex(kfB.hemiGround), t);
+    _cKey.setHex(kfA.keyCol).lerp(_cLerpB.setHex(kfB.keyCol), t);
+    _cRim.setHex(kfA.rimCol).lerp(_cLerpB.setHex(kfB.rimCol), t);
+    let keyInt = THREE.MathUtils.lerp(kfA.keyInt, kfB.keyInt, t);
+    let hemiInt = THREE.MathUtils.lerp(kfA.hemiInt, kfB.hemiInt, t);
+    let rimInt = THREE.MathUtils.lerp(kfA.rimInt, kfB.rimInt, t);
+    let fogDens = THREE.MathUtils.lerp(kfA.fogDens, kfB.fogDens, t);
+    let exposure = THREE.MathUtils.lerp(kfA.exposure, kfB.exposure, t);
+
+    // Smooth East -> Overhead -> West solar arc during daylight, calm moon arc at night
+    if (h >= 5.5 && h <= 19.5) {
+      const dayProgress = (h - 5.5) / 14.0;
+      const sunAzimuth = THREE.MathUtils.lerp(-0.95, 0.95, dayProgress);
+      const sunElev = Math.sin(dayProgress * Math.PI);
+      this.keyLightOffsetX = Math.sin(sunAzimuth * 1.15) * 26;
+      this.keyLightOffsetY = THREE.MathUtils.lerp(13, 38, sunElev);
+      this.keyLightOffsetZ = THREE.MathUtils.lerp(18, 10, sunElev);
+    } else {
+      this.keyLightOffsetX = 14;
+      this.keyLightOffsetY = 29;
+      this.keyLightOffsetZ = 14;
+    }
+
+    const isNightNow = this.getDayPhaseInfo(h).isNight;
     if (this.weatherIntensity > 0.01 && this.visualWeather !== 'clear') {
       const wFactor = this.weatherIntensity;
       if (this.visualWeather === 'rain') {
-        _cSky.lerp(_cRainSky, 0.58 * wFactor);
-        _cKey.lerp(_cRainKey, 0.55 * wFactor);
-        _cHemiSky.lerp(_cRainHemi, 0.55 * wFactor);
-        keyInt *= 1 - 0.34 * wFactor;
-        hemiInt *= 1 - 0.14 * wFactor;
-        fogDens += 0.011 * wFactor;
+        _cSky.lerp(isNightNow ? _cRainNightSky : _cRainDaySky, (isNightNow ? 0.35 : 0.52) * wFactor);
+        _cKey.lerp(_cRainKey, 0.45 * wFactor);
+        _cHemiSky.lerp(_cRainHemi, 0.42 * wFactor);
+        keyInt *= 1 - 0.28 * wFactor;
+        hemiInt *= 1 - 0.1 * wFactor;
+        rimInt *= 1 - 0.15 * wFactor;
+        fogDens += (isNightNow ? 0.005 : 0.0065) * wFactor;
+        exposure -= (isNightNow ? 0.02 : 0.06) * wFactor;
       } else if (this.visualWeather === 'sandstorm') {
-        _cSky.lerp(_cSandSky, 0.78 * wFactor);
-        _cKey.lerp(_cSandKey, 0.72 * wFactor);
-        _cHemiSky.lerp(_cSandHemi, 0.68 * wFactor);
-        keyInt *= 1 - 0.38 * wFactor;
-        hemiInt *= 1 - 0.18 * wFactor;
-        fogDens += 0.025 * wFactor;
+        _cSky.lerp(_cSandSky, 0.65 * wFactor);
+        _cKey.lerp(_cSandKey, 0.6 * wFactor);
+        _cHemiSky.lerp(_cSandHemi, 0.55 * wFactor);
+        keyInt *= 1 - 0.3 * wFactor;
+        hemiInt *= 1 - 0.14 * wFactor;
+        fogDens += 0.014 * wFactor;
+        exposure -= 0.08 * wFactor;
       }
     }
 
@@ -2329,9 +2636,13 @@ export class GameEngine {
       fog.density = fogDens;
     }
     this.hemiLight.color.copy(_cHemiSky);
+    this.hemiLight.groundColor.copy(_cHemiGround);
     this.hemiLight.intensity = hemiInt;
     this.keyLight.color.copy(_cKey);
     this.keyLight.intensity = keyInt;
+    this.rimLight.color.copy(_cRim);
+    this.rimLight.intensity = rimInt;
+    this.renderer.toneMappingExposure = exposure;
   }
 
   private syncTorchStates(): void {
@@ -2417,9 +2728,11 @@ export class GameEngine {
       return;
     }
 
-    const perfBatteryScale = s.performance.fpsMode === 'battery' ? 0.85 : 1.0;
+    const perfBatteryScale = s.performance.fpsMode === 'battery' ? 0.84 : 1.0;
+    const isCoarseMobile = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
+    const maxDpr = isCoarseMobile ? 1.45 : 1.75;
     const rawDpr = (window.devicePixelRatio || 1) * gd.resolutionScale * perfBatteryScale;
-    this.renderer.setPixelRatio(THREE.MathUtils.clamp(rawDpr, 0.65, 2.5));
+    this.renderer.setPixelRatio(THREE.MathUtils.clamp(rawDpr, 0.65, maxDpr));
     this.renderer.shadowMap.enabled = gd.shadows;
     this.keyLight.castShadow = gd.shadows;
 
@@ -2440,11 +2753,26 @@ export class GameEngine {
     if (this.composer || this.isSoftwareGl) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    this.composer = new EffectComposer(this.renderer);
+    let supportsHalfFloat = false;
+    if (this.renderer.capabilities.isWebGL2) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      supportsHalfFloat = Boolean(
+        gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'),
+      );
+    }
+    const hdrTarget = supportsHalfFloat
+      ? new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), { type: THREE.HalfFloatType })
+      : undefined;
+    this.composer = new EffectComposer(this.renderer, hdrTarget);
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(w, h);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.34, 0.5, 0.88);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2))),
+      0.22,
+      0.35,
+      0.92,
+    );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
   }
@@ -2485,13 +2813,28 @@ export class GameEngine {
         return 120.0;
       case 'arena':
         return 1.15 + this.arenaWave * 0.45 + Math.min(3.5, this.save.playerLevel / 75);
-      default:
-        return 1.0 + Math.min(3.5, this.save.playerLevel / 90);
+      default: {
+        const lv = this.save.playerLevel;
+        return 1.0 + Math.min(2.2, lv / 85) + (lv > 100 ? Math.min(24, (lv - 100) / 36) : 0);
+      }
     }
   }
 
   private spawnEnemyAt(x: number, z: number, category: EnemyCategory, zone: ZoneId, isRaider: boolean): void {
-    const model = createZombieModel(this.textures, category, zone);
+    const isDungeonBoss = category === 'boss' && zone.startsWith('dungeon_');
+    const zombieSubtype: 'normal' | 'big' | 'fat' =
+      category === 'giant'
+        ? this.nextEnemyId % 2 === 0
+          ? 'fat'
+          : 'big'
+        : category === 'normal' && Math.random() < 0.14
+        ? 'fat'
+        : 'normal';
+
+    const model = isDungeonBoss
+      ? createDungeonBossModel(this.textures, zone)
+      : createZombieModel(this.textures, category, zone, undefined, zombieSubtype);
+    updateHumanoidEyeGlow(model, this.getEnemyEyeGlowFactor(), this.timer.getElapsed());
     model.root.position.set(x, 0, z);
     this.scene.add(model.root);
 
@@ -2499,25 +2842,48 @@ export class GameEngine {
     const isOverworldDay = zone === 'overworld' && !isNight;
     const nightHpMult = isNight ? 1.45 : 1.0;
     const nightDmgMult = isNight ? 1.3 : isOverworldDay ? 0.85 : 1.0;
-    const nightSpdMult = isNight ? 1.2 : isOverworldDay ? 0.88 : 1.0;
+    const overworldLvSpeed =
+      zone === 'overworld' && this.save.playerLevel > 100
+        ? Math.min(1.38, 1 + (this.save.playerLevel - 100) / 800)
+        : 1.0;
+    const nightSpdMult = (isNight ? 1.2 : isOverworldDay ? 0.88 : 1.0) * overworldLvSpeed;
     const nightmare = Boolean(this.save.nightmareMode && zone.startsWith('dungeon_'));
     const nmHpMult = nightmare ? 2.2 : 1.0;
     const nmDmgMult = nightmare ? 1.65 : 1.0;
 
     const zoneMult = this.getZoneMultiplier(zone);
-    const baseHp = category === 'boss' ? 760 : category === 'giant' ? 240 : category === 'intelligent' ? 98 : 65;
+    const baseHp =
+      category === 'boss'
+        ? 760
+        : category === 'giant'
+        ? zombieSubtype === 'fat'
+          ? 275
+          : 240
+        : category === 'intelligent'
+        ? 98
+        : zombieSubtype === 'fat'
+        ? 95
+        : 65;
     const hp = Math.round(baseHp * zoneMult * nightHpMult * nmHpMult);
 
     const dungeonNum = DUNGEONS.find((d) => d.id === zone)?.number ?? 0;
     const dmg = Math.round(
       (category === 'boss' ? 32 : category === 'giant' ? 22 : category === 'intelligent' ? 14 : 9) *
-        (1 + dungeonNum * 0.36) *
+        (1 + dungeonNum * 0.36 + (zone === 'overworld' && this.save.playerLevel > 100 ? (this.save.playerLevel - 100) / 140 : 0)) *
         nightDmgMult *
         nmDmgMult,
     );
 
     const speed =
-      (category === 'intelligent' ? 4.6 : category === 'boss' ? 3.9 : category === 'giant' ? 2.9 : 3.2) * nightSpdMult;
+      (category === 'intelligent'
+        ? 4.6
+        : category === 'boss'
+        ? 3.9
+        : zombieSubtype === 'fat'
+        ? 2.55
+        : category === 'giant'
+        ? 2.95
+        : 3.2) * nightSpdMult;
 
     const dungeonDef = DUNGEONS.find((d) => d.id === zone);
     const bossName = dungeonDef?.bossName ?? 'Apex Alpha';
@@ -2541,10 +2907,14 @@ export class GameEngine {
     const baseName =
       category === 'boss'
         ? bossName
+        : zombieSubtype === 'fat'
+        ? isNight
+          ? 'Bloated Night Hulk'
+          : 'Big Fat Zombie'
         : category === 'giant'
         ? isNight
           ? 'Nightmare Giant'
-          : 'Giant Infected'
+          : 'Big Zombie'
         : category === 'intelligent'
         ? isNight
           ? 'Night Stalker'
@@ -2576,6 +2946,10 @@ export class GameEngine {
       isNightSpawn: isNight,
       hitFlash: 0,
       telegraphRing,
+      bossKind: isDungeonBoss ? zone : undefined,
+      specialCooldown: isDungeonBoss ? 2.6 + Math.random() * 1.4 : undefined,
+      specialPhaseTimer: 0,
+      specialKind: 'none',
     });
   }
 
@@ -2597,7 +2971,10 @@ export class GameEngine {
       bz = (bz / bLen) * maxR;
     }
 
-    const model = createZombieModel(this.textures, 'boss', this.save.currentZone, def.accentColor);
+    const milestoneEyePalette = [0xff2626, 0x39ff14, 0xffaa00, 0x00d8ff];
+    const milestoneEyeHex = milestoneEyePalette[Math.floor(milestoneLevel / 25) % 4];
+    const model = createZombieModel(this.textures, 'boss', this.save.currentZone, milestoneEyeHex);
+    updateHumanoidEyeGlow(model, this.getEnemyEyeGlowFactor(), this.timer.getElapsed());
     model.root.position.set(bx, 0, bz);
     this.scene.add(model.root);
 
@@ -2667,6 +3044,7 @@ export class GameEngine {
     const bx = 26;
     const bz = 8;
     const model = createEarlyMiniBossModel(this.textures);
+    updateHumanoidEyeGlow(model, this.getEnemyEyeGlowFactor(), this.timer.getElapsed());
     model.root.position.set(bx, 0, bz);
     this.scene.add(model.root);
 
@@ -2739,6 +3117,7 @@ export class GameEngine {
     const tx = 13.5;
     const tz = 13.5;
     const model = createZombieModel(this.textures, 'normal', 'overworld');
+    updateHumanoidEyeGlow(model, this.getEnemyEyeGlowFactor(), this.timer.getElapsed());
     model.root.position.set(tx, 0, tz);
     this.scene.add(model.root);
     this.enemies.push({
@@ -2998,15 +3377,15 @@ export class GameEngine {
       const rawDt = this.timer.getDelta();
 
       const fpsLimit = this.save.settings?.performance.fpsLimit ?? 0;
-      if (!this.isSoftwareGl && fpsLimit > 0 && this.screen === 'playing') {
+      if (!this.isSoftwareGl && fpsLimit > 0 && fpsLimit < 55 && this.screen === 'playing') {
         const minStep = 1 / fpsLimit;
         this.fpsAccumulator += rawDt;
-        if (this.fpsAccumulator < minStep * 0.92) {
+        if (this.fpsAccumulator < minStep) {
           this.frameId = requestAnimationFrame(tick);
           return;
         }
         const effectiveDt = Math.min(this.fpsAccumulator, 0.05);
-        this.fpsAccumulator = 0;
+        this.fpsAccumulator %= minStep;
         if (effectiveDt > 0.001) {
           this.fpsSamples = THREE.MathUtils.lerp(this.fpsSamples, 1 / Math.max(effectiveDt, 0.004), 0.12);
         }
@@ -3029,6 +3408,8 @@ export class GameEngine {
           } else {
             this.updateSimulation(dt);
           }
+        } else if (this.screen === 'dead') {
+          animateHumanoid(this.playerModel, dt, 0, true, false, this.weaponDrawn, false, 0, undefined, 0, false, true);
         } else if (this.screen === 'ending') {
           this.updateEndingShowcase(dt);
         }
@@ -3076,6 +3457,17 @@ export class GameEngine {
     const r = 18;
     this.camera.position.set(Math.sin(this.titleOrbitAngle) * r, 11.5, Math.cos(this.titleOrbitAngle) * r);
     this.camera.lookAt(0, 1.2, 0);
+    this.keyLight.position.set(
+      this.px + this.keyLightOffsetX,
+      this.keyLightOffsetY,
+      this.pz + this.keyLightOffsetZ,
+    );
+    this.keyLight.target.position.set(this.px, 0, this.pz);
+    const eyeGlow = this.getEnemyEyeGlowFactor();
+    const elapsed = this.timer.getElapsed();
+    for (const e of this.enemies) {
+      updateHumanoidEyeGlow(e.model, eyeGlow, elapsed);
+    }
     animateHumanoid(this.playerModel, dt, 0, true, false, false, this.save.torchOn, 0);
     this.animateWorldProps(dt);
   }
@@ -3138,15 +3530,16 @@ export class GameEngine {
       this.muzzleLight.intensity = (this.muzzleLightTimer / 0.08) * 5.0;
     }
 
-    // Gentle mobile adaptive DPR scaling if hardware WebGL drops below 24 fps sustainably
+    // Gentle mobile adaptive DPR + bloom scaling if hardware WebGL drops below 26 fps sustainably
     const gd = this.cachedSettings.graphicsDetail;
     const autoPerf = this.cachedSettings.performance.fpsMode === 'battery' || this.save.graphics === 'high' || this.save.graphics === 'ultra';
-    if (!this.isSoftwareGl && !this.dynamicDprDownshifted && autoPerf && gd.resolutionScale > 1.0) {
-      if (this.fpsSamples < 24) {
+    if (!this.isSoftwareGl && !this.dynamicDprDownshifted && autoPerf && (gd.resolutionScale > 1.0 || this.composer)) {
+      if (this.fpsSamples < 26) {
         this.lowFpsTimer += dt;
-        if (this.lowFpsTimer >= 4.0) {
+        if (this.lowFpsTimer >= 3.0) {
           this.dynamicDprDownshifted = true;
-          this.renderer.setPixelRatio(Math.min(1.25, window.devicePixelRatio || 1));
+          this.renderer.setPixelRatio(Math.min(1.15, window.devicePixelRatio || 1));
+          this.disposeBloomComposer();
         }
       } else {
         this.lowFpsTimer = Math.max(0, this.lowFpsTimer - dt * 0.5);
@@ -3191,6 +3584,7 @@ export class GameEngine {
     this.updateSandstormBurrowers(simDt);
     this.updateArenaWaves(simDt);
     this.updateEnemies(simDt);
+    this.updateEnemySpecialHazards(simDt);
     this.updateDyingEnemies(simDt);
     this.updateAllies(simDt);
     this.updateTurret(simDt);
@@ -3241,7 +3635,7 @@ export class GameEngine {
       saveGameSafe(this.save);
     }
 
-    const emitInterval = this.damagePopups.length > 0 ? 0.045 : 0.08;
+    const emitInterval = this.damagePopups.length > 0 ? 0.055 : 0.1;
     this.hudEmitTimer += dt;
     if (this.hudEmitTimer >= emitInterval) {
       this.hudEmitTimer = 0;
@@ -3250,12 +3644,14 @@ export class GameEngine {
   }
 
   private updateDayNightCycle(dt: number): void {
-    if (this.save.currentZone !== 'overworld') return;
-
     const prevH = this.save.worldTimeHours;
-    // 24 in-game hours per 240 real seconds (4 minutes full cycle)
+    // 24 in-game hours per 240 real seconds (4 minutes full cycle) continuously across all zones
     const nextH = (prevH + (24 / 240) * dt) % 24;
     this.save.worldTimeHours = nextH;
+
+    if (this.save.currentZone !== 'overworld') {
+      return;
+    }
 
     if (!this.save.story.worldCured) {
       if (prevH < 16.5 && nextH >= 16.5) {
@@ -3395,6 +3791,9 @@ export class GameEngine {
         this.eventScene.moonMesh.lookAt(this.camera.position);
       }
     }
+    if (this.marcusModel) {
+      animateHumanoid(this.marcusModel, dt, 0, true, false, false, false, 0, undefined, 0, true);
+    }
   }
 
   private updatePlayer(dt: number): void {
@@ -3405,11 +3804,31 @@ export class GameEngine {
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveZ -= 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveZ += 1;
 
+    if (this.playerRootTimer > 0) {
+      this.playerRootTimer = Math.max(0, this.playerRootTimer - dt);
+      moveX = 0;
+      moveZ = 0;
+      if (this.playerRootMesh) {
+        this.playerRootMesh.position.set(this.px, 0, this.pz);
+        this.playerRootMesh.rotation.y += dt * 0.45;
+      }
+      if (this.playerRootTimer <= 0 && this.playerRootMesh) {
+        this.scene.remove(this.playerRootMesh);
+        this.playerRootMesh = null;
+      }
+    }
+
     const inputLen = Math.hypot(moveX, moveZ);
     if (inputLen > 1) {
       moveX /= inputLen;
       moveZ /= inputLen;
     }
+
+    // Rotate directional input by camera Y-orbit yaw so W / Joystick-Up always moves forward relative to view
+    const cosCam = Math.cos(this.camYaw);
+    const sinCam = Math.sin(this.camYaw);
+    const worldMoveX = moveX * cosCam + moveZ * sinCam;
+    const worldMoveZ = -moveX * sinCam + moveZ * cosCam;
 
     const wantsSprint = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint) && inputLen > 0.15;
     const isAiming = this.mouseAim || this.touchAim || this.keys.has('KeyK');
@@ -3426,8 +3845,8 @@ export class GameEngine {
     const adrenalineSpeed = this.adrenalineTimer > 0 ? 1.3 : 1.0;
     const isDashing = this.dashTimer > 0 && !this.isMountedBike;
 
-    let stepMoveX = moveX;
-    let stepMoveZ = moveZ;
+    let stepMoveX = worldMoveX;
+    let stepMoveZ = worldMoveZ;
     let moveSpeed = (isAiming ? 4.4 : isSprinting ? 9.4 : 6.2) * bootsSpeed * adrenalineSpeed;
 
     if (isDashing) {
@@ -3435,6 +3854,10 @@ export class GameEngine {
       stepMoveX = this.dashDirX;
       stepMoveZ = this.dashDirZ;
       moveSpeed = 19.5;
+    } else if (this.playerRootTimer > 0) {
+      stepMoveX = 0;
+      stepMoveZ = 0;
+      moveSpeed = 0;
     } else if (this.isMountedBike) {
       moveSpeed = 17.5;
     }
@@ -3528,7 +3951,7 @@ export class GameEngine {
       const targetYaw = Math.atan2(nearestEnemy.x - this.px, nearestEnemy.z - this.pz);
       this.pyaw = this.lerpAngle(this.pyaw, targetYaw, 1 - Math.exp(-16 * dt));
     } else if (inputLen > 0.12) {
-      const moveYaw = Math.atan2(moveX, moveZ);
+      const moveYaw = Math.atan2(worldMoveX, worldMoveZ);
       this.pyaw = this.lerpAngle(this.pyaw, moveYaw, 1 - Math.exp(-12 * dt));
     }
     if (this.isMountedBike) {
@@ -3683,11 +4106,13 @@ export class GameEngine {
     const isNight = this.save.currentZone === 'overworld' && this.getDayPhaseInfo(this.save.worldTimeHours).isNight;
     const weatherMods = getWeatherGameplayModifiers(this.save.weather?.current ?? 'clear', this.save.currentZone);
     const elapsed = this.timer.getElapsed();
+    const eyeGlow = this.getEnemyEyeGlowFactor();
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       e.attackCooldown = Math.max(0, e.attackCooldown - dt);
       e.rangedCooldown = Math.max(0, e.rangedCooldown - dt);
+      updateHumanoidEyeGlow(e.model, eyeGlow, elapsed);
 
       if (e.hitFlash > 0) {
         e.hitFlash -= dt;
@@ -3753,6 +4178,42 @@ export class GameEngine {
         continue;
       }
 
+      if (e.specialCooldown !== undefined && e.specialCooldown > 0) {
+        e.specialCooldown = Math.max(0, e.specialCooldown - dt);
+      }
+
+      if (e.specialPhaseTimer && e.specialPhaseTimer > 0) {
+        e.specialPhaseTimer = Math.max(0, e.specialPhaseTimer - dt);
+        if (e.specialKind === 'spin') {
+          e.model.bossSpinTimer = 0.2;
+          e.yaw += dt * 14;
+          const ang = Math.atan2(this.px - e.x, this.pz - e.z);
+          e.x += Math.sin(ang) * e.speed * 0.88 * dt;
+          e.z += Math.cos(ang) * e.speed * 0.88 * dt;
+          e.specialTickTimer = (e.specialTickTimer ?? 0.28) - dt;
+          if (e.specialRing) {
+            e.specialRing.visible = true;
+            e.specialRing.position.set(e.x, 0.06, e.z);
+          }
+          if (e.specialTickTimer <= 0) {
+            e.specialTickTimer = 0.28;
+            this.spawnBurst(e.x, 1.0, e.z, e.bossKind === 'dungeon_hell' ? 0xf97316 : 0xa855f7, 7);
+            if (!decoyTarget && distToPlayer <= 3.7) {
+              this.damagePlayer(Math.round(e.damage * 0.65));
+            }
+          }
+          if (e.specialPhaseTimer <= 0) {
+            e.specialKind = 'none';
+            if (e.specialRing) e.specialRing.visible = false;
+          }
+          e.model.root.position.set(e.x, 0, e.z);
+          e.model.root.rotation.y = e.yaw;
+          animateZombie(e.model, dt, e.speed * 0.85, 'attack', 14, e.category);
+          e.prevYaw = e.yaw;
+          continue;
+        }
+      }
+
       if (e.windupTimer > 0) {
         e.windupTimer -= dt;
         if (e.telegraphRing) {
@@ -3761,9 +4222,22 @@ export class GameEngine {
           const pulse = 0.8 + (1 - e.windupTimer / 0.75) * 0.45;
           e.telegraphRing.scale.setScalar(pulse);
         }
+        if (e.specialRing && e.specialKind && e.specialKind !== 'none') {
+          e.specialRing.visible = true;
+          if (e.specialKind === 'rootbind') {
+            e.specialRing.position.set(e.specialTargetX ?? this.px, 0.07, e.specialTargetZ ?? this.pz);
+          } else {
+            e.specialRing.position.set(e.x, 0.06, e.z);
+          }
+          e.specialRing.scale.setScalar(0.85 + Math.sin(elapsed * 14) * 0.12);
+        }
         if (e.windupTimer <= 0) {
           if (e.telegraphRing) e.telegraphRing.visible = false;
-          if (!decoyTarget && e.windupKind === 'melee' && distToPlayer <= e.attackRange + 0.65) {
+          if (e.specialRing) e.specialRing.visible = false;
+
+          if (e.specialKind && e.specialKind !== 'none') {
+            this.executeBossSpecialWindup(e, distToPlayer, Boolean(decoyTarget));
+          } else if (!decoyTarget && e.windupKind === 'melee' && distToPlayer <= e.attackRange + 0.65) {
             this.damagePlayer(e.damage);
           } else if (e.windupKind === 'slam') {
             if (this.cachedSettings.gameplay.cameraShake) {
@@ -3793,8 +4267,10 @@ export class GameEngine {
             }
           }
           e.windupKind = 'none';
-          e.attackCooldown = e.category === 'boss' ? 1.3 : 1.1;
+          e.attackCooldown = e.category === 'boss' ? 1.25 : 1.1;
         }
+        e.model.root.position.set(e.x, 0, e.z);
+        e.model.root.rotation.y = e.yaw;
         animateZombie(e.model, dt, 0, 'attack', enemyTurnVel, e.category);
         e.prevYaw = e.yaw;
         continue;
@@ -3806,7 +4282,20 @@ export class GameEngine {
         e.yaw = this.lerpAngle(e.yaw, ang, 1 - Math.exp(-8 * dt));
 
         const rangedMax = Math.max(8, 17 * weatherMods.visibilityMult);
-        if (!decoyTarget && (e.category === 'intelligent' || e.category === 'boss') && distToPlayer > 5 && distToPlayer < rangedMax && e.rangedCooldown <= 0) {
+        if (
+          !decoyTarget &&
+          e.bossKind &&
+          (e.specialCooldown ?? 99) <= 0 &&
+          distToPlayer <= 20
+        ) {
+          this.beginBossSpecialWindup(e, distToPlayer);
+        } else if (
+          !decoyTarget &&
+          (e.category === 'intelligent' || e.category === 'boss') &&
+          distToPlayer > 5 &&
+          distToPlayer < rangedMax &&
+          e.rangedCooldown <= 0
+        ) {
           e.windupKind = 'ranged';
           e.windupTimer = 0.45;
           e.rangedCooldown = e.category === 'boss' ? 3.0 : 4.2;
@@ -3852,6 +4341,377 @@ export class GameEngine {
         e.hitFlash > 0.02 ? 'hit' : actualEnemySpeed > 4.2 ? 'run' : actualEnemySpeed > 0.25 ? 'walk' : 'idle';
       animateZombie(e.model, dt, actualEnemySpeed, zState, frameTurn, e.category);
       e.prevYaw = e.yaw;
+    }
+  }
+
+  private ensureBossSpecialRing(e: EnemyEntity, colorHex: number, radius = 2.6): void {
+    if (!e.specialRing) {
+      const geo = new THREE.RingGeometry(radius * 0.78, radius, 26);
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.72,
+      });
+      e.specialRing = new THREE.Mesh(geo, mat);
+      e.specialRing.rotation.x = -Math.PI / 2;
+      this.scene.add(e.specialRing);
+    } else {
+      (e.specialRing.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+    }
+    e.specialRing.visible = true;
+  }
+
+  private beginBossSpecialWindup(e: EnemyEntity, distToPlayer: number): void {
+    const z = e.bossKind;
+    if (!z) return;
+    const r = Math.random();
+    if (z === 'dungeon_underworld') {
+      if (distToPlayer < 6.5 && r < 0.45) {
+        e.specialKind = 'spin';
+        e.windupKind = 'slam';
+        e.windupTimer = 0.45;
+        e.specialCooldown = 5.5;
+        this.ensureBossSpecialRing(e, 0xa855f7, 3.6);
+        this.notify(`${e.name}: Whirlwind Sword Spin!`, 'red');
+      } else {
+        e.specialKind = 'crescent';
+        e.windupKind = 'ranged';
+        e.windupTimer = 0.55;
+        e.specialCooldown = 4.6;
+        this.ensureBossSpecialRing(e, 0xc084fc, 2.5);
+      }
+    } else if (z === 'dungeon_hell') {
+      if (r < 0.34) {
+        e.specialKind = 'lava_spit';
+        e.windupKind = 'ranged';
+        e.windupTimer = 0.55;
+        e.specialCooldown = 6.2;
+        e.specialTargetX = this.px;
+        e.specialTargetZ = this.pz;
+        this.ensureBossSpecialRing(e, 0xf97316, 2.5);
+        this.notify(`${e.name} prepares Molten Poison Breath!`, 'red');
+      } else if (distToPlayer < 6.5 && r < 0.68) {
+        e.specialKind = 'spin';
+        e.windupKind = 'slam';
+        e.windupTimer = 0.48;
+        e.specialCooldown = 5.8;
+        this.ensureBossSpecialRing(e, 0xef4444, 3.6);
+      } else {
+        e.specialKind = 'crescent';
+        e.windupKind = 'ranged';
+        e.windupTimer = 0.62;
+        e.specialCooldown = 4.8;
+        this.ensureBossSpecialRing(e, 0xfb923c, 2.5);
+      }
+    } else if (z === 'dungeon_forest') {
+      if (this.playerRootTimer <= 0 && r < 0.24) {
+        e.specialKind = 'rootbind';
+        e.windupKind = 'ranged';
+        e.windupTimer = 0.65;
+        e.specialCooldown = 12.5;
+        e.specialTargetX = this.px;
+        e.specialTargetZ = this.pz;
+        e.model.bossCastTimer = 0.7;
+        this.ensureBossSpecialRing(e, 0x22c55e, 2.7);
+        this.notify(`${e.name} casts Rootbind! Move out of the ring!`, 'amber');
+      } else if (r < 0.55) {
+        e.specialKind = 'frostbeam';
+        e.windupKind = 'ranged';
+        e.windupTimer = 0.75;
+        e.specialCooldown = 7.5;
+        e.specialTargetX = this.px;
+        e.specialTargetZ = this.pz;
+        e.model.bossCastTimer = 0.85;
+        this.ensureBossSpecialRing(e, 0x38bdf8, 2.5);
+        this.notify(`${e.name} channels Frostbeam!`, 'blue');
+      } else {
+        e.specialKind = 'crescent';
+        e.windupKind = 'ranged';
+        e.windupTimer = 0.5;
+        e.specialCooldown = 4.5;
+        e.model.bossCastTimer = 0.6;
+        this.ensureBossSpecialRing(e, 0x4ade80, 2.4);
+      }
+    } else if (z === 'dungeon_crystals') {
+      e.specialKind = 'crystal_barrage';
+      e.windupKind = 'ranged';
+      e.windupTimer = 0.55;
+      e.specialCooldown = 4.8;
+      this.ensureBossSpecialRing(e, 0x38bdf8, 2.6);
+    } else if (z === 'dungeon_frost') {
+      e.specialKind = r < 0.5 ? 'frost_nova' : 'crescent';
+      e.windupKind = r < 0.5 ? 'slam' : 'ranged';
+      e.windupTimer = 0.58;
+      e.specialCooldown = 5.2;
+      this.ensureBossSpecialRing(e, 0x67e8f9, 3.8);
+    } else if (z === 'dungeon_biovault') {
+      e.specialKind = 'acid_lob';
+      e.windupKind = 'ranged';
+      e.windupTimer = 0.55;
+      e.specialCooldown = 5.5;
+      e.specialTargetX = this.px;
+      e.specialTargetZ = this.pz;
+      this.ensureBossSpecialRing(e, 0x2dd4bf, 2.6);
+    } else if (z === 'dungeon_tomb') {
+      if (distToPlayer < 6.5 && r < 0.5) {
+        e.specialKind = 'spin';
+        e.windupKind = 'slam';
+        e.windupTimer = 0.45;
+        e.specialCooldown = 5.5;
+        this.ensureBossSpecialRing(e, 0xfbbf24, 3.6);
+      } else {
+        e.specialKind = 'frostbeam';
+        e.windupKind = 'ranged';
+        e.windupTimer = 0.72;
+        e.specialCooldown = 6.5;
+        e.specialTargetX = this.px;
+        e.specialTargetZ = this.pz;
+        this.ensureBossSpecialRing(e, 0xfde047, 2.6);
+      }
+    } else if (z === 'dungeon_stormfall') {
+      e.specialKind = 'thunder_bolt';
+      e.windupKind = 'ranged';
+      e.windupTimer = 0.5;
+      e.specialCooldown = 4.6;
+      this.ensureBossSpecialRing(e, 0x38bdf8, 2.8);
+    } else if (z === 'dungeon_void') {
+      e.specialKind = 'crescent';
+      e.windupKind = 'ranged';
+      e.windupTimer = 0.48;
+      e.specialCooldown = 4.4;
+      this.ensureBossSpecialRing(e, 0xc084fc, 2.8);
+    } else {
+      e.specialKind = r < 0.4 ? 'spin' : 'crescent';
+      e.windupKind = r < 0.4 ? 'slam' : 'ranged';
+      e.windupTimer = 0.48;
+      e.specialCooldown = 4.5;
+      e.model.bossCastTimer = 0.5;
+      this.ensureBossSpecialRing(e, 0xfde047, 3.2);
+    }
+    triggerZombieAttackAnimation(e.model, e.windupTimer, 1);
+    audioEngine.playZombieAttack('boss');
+  }
+
+  private executeBossSpecialWindup(e: EnemyEntity, distToPlayer: number, hasDecoy: boolean): void {
+    const kind = e.specialKind ?? 'none';
+    if (kind === 'spin') {
+      e.specialPhaseTimer = 1.15;
+      e.specialTickTimer = 0.08;
+      e.model.bossSpinTimer = 1.15;
+      return;
+    }
+
+    const ang = Math.atan2(this.px - e.x, this.pz - e.z);
+    if (kind === 'crescent') {
+      const col =
+        e.bossKind === 'dungeon_hell'
+          ? 0xf97316
+          : e.bossKind === 'dungeon_forest'
+          ? 0x4ade80
+          : e.bossKind === 'dungeon_frost'
+          ? 0x67e8f9
+          : e.bossKind === 'dungeon_sanctuary'
+          ? 0xfde047
+          : 0xc084fc;
+      const spd = e.bossKind === 'dungeon_hell' ? 12.5 : 16.5;
+      const count = e.bossKind === 'dungeon_sanctuary' || e.bossKind === 'dungeon_void' ? 3 : 1;
+      for (let c = 0; c < count; c++) {
+        const off = (c - (count - 1) / 2) * 0.28;
+        const a = ang + off;
+        const mesh = createBossCrescentMesh(col);
+        mesh.position.set(e.x + Math.sin(a) * 1.4, 1.15, e.z + Math.cos(a) * 1.4);
+        mesh.rotation.y = a;
+        this.scene.add(mesh);
+        this.enemyCrescents.push({
+          x: mesh.position.x,
+          y: 1.15,
+          z: mesh.position.z,
+          vx: Math.sin(a) * spd,
+          vz: Math.cos(a) * spd,
+          remaining: 1.9,
+          radius: 1.55,
+          damage: Math.round(e.damage * 1.15),
+          mesh,
+          hitPlayer: false,
+        });
+      }
+    } else if (kind === 'lava_spit' || kind === 'acid_lob') {
+      const tx = e.specialTargetX ?? this.px;
+      const tz = e.specialTargetZ ?? this.pz;
+      const col = kind === 'lava_spit' ? 0xf97316 : 0x4ade80;
+      const geo = new THREE.CircleGeometry(2.6, 22);
+      const mat = new THREE.MeshBasicMaterial({
+        color: col,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(tx, 0.08, tz);
+      this.scene.add(mesh);
+      this.spawnBurst(tx, 0.5, tz, col, 18);
+      this.enemyHazardPools.push({
+        x: tx,
+        z: tz,
+        radius: 2.6,
+        remaining: 6.5,
+        tickTimer: 0.1,
+        damage: Math.max(8, Math.round(e.damage * 0.32)),
+        colorHex: col,
+        mesh,
+      });
+    } else if (kind === 'rootbind') {
+      const rx = e.specialTargetX ?? this.px;
+      const rz = e.specialTargetZ ?? this.pz;
+      this.spawnBurst(rx, 0.6, rz, 0x22c55e, 18);
+      if (!hasDecoy && Math.hypot(this.px - rx, this.pz - rz) <= 2.95) {
+        this.playerRootTimer = 2.6;
+        if (!this.playerRootMesh) {
+          this.playerRootMesh = createRootSnareMesh();
+          this.scene.add(this.playerRootMesh);
+        }
+        this.playerRootMesh.position.set(this.px, 0, this.pz);
+        this.damagePlayer(Math.round(e.damage * 0.45));
+        this.notify('ROOTED by Elf Mage! Use Dash to break free!', 'red');
+      }
+    } else if (kind === 'frostbeam') {
+      const bx = e.x + Math.sin(ang) * 1.4;
+      const bz = e.z + Math.cos(ang) * 1.4;
+      const beamLen = 17;
+      const col = e.bossKind === 'dungeon_tomb' ? 0xfbbf24 : 0x38bdf8;
+      const tGeo = new THREE.PlaneGeometry(1.4, beamLen);
+      const tMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.35, side: THREE.DoubleSide });
+      const telegraphMesh = new THREE.Mesh(tGeo, tMat);
+      telegraphMesh.rotation.x = -Math.PI / 2;
+      telegraphMesh.rotation.z = -ang;
+      telegraphMesh.position.set(bx + Math.sin(ang) * (beamLen * 0.5), 0.07, bz + Math.cos(ang) * (beamLen * 0.5));
+      this.scene.add(telegraphMesh);
+
+      const bGeo = new THREE.CylinderGeometry(0.38, 0.48, beamLen, 10);
+      bGeo.rotateX(Math.PI / 2);
+      const bMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85 });
+      const mesh = new THREE.Mesh(bGeo, bMat);
+      mesh.rotation.y = ang;
+      mesh.position.set(bx + Math.sin(ang) * (beamLen * 0.5), 1.1, bz + Math.cos(ang) * (beamLen * 0.5));
+      mesh.visible = false;
+      this.scene.add(mesh);
+
+      this.enemyBeams.push({
+        x: bx,
+        z: bz,
+        yaw: ang,
+        length: beamLen,
+        chargeTimer: 0.45,
+        activeTimer: 0.9,
+        damage: Math.round(e.damage * 0.48),
+        tickTimer: 0.05,
+        mesh,
+        telegraphMesh,
+      });
+    } else if (kind === 'frost_nova') {
+      this.spawnBurst(e.x, 0.8, e.z, 0x67e8f9, 26);
+      if (this.cachedSettings.gameplay.cameraShake) this.camShake = Math.max(this.camShake, 0.32);
+      if (!hasDecoy && distToPlayer <= 5.2) {
+        this.damagePlayer(Math.round(e.damage * 1.3));
+      }
+    } else if (kind === 'crystal_barrage' || kind === 'thunder_bolt') {
+      const count = kind === 'crystal_barrage' ? 5 : 4;
+      const col = 0x38bdf8;
+      for (let s = 0; s < count; s++) {
+        const off = (s - (count - 1) / 2) * 0.2;
+        this.spawnProjectile(
+          false,
+          e.x,
+          1.25,
+          e.z,
+          Math.sin(ang + off) * 21,
+          Math.cos(ang + off) * 21,
+          Math.round(e.damage * 0.72),
+          1.5,
+          col,
+          'spit',
+        );
+      }
+    }
+    e.specialKind = 'none';
+  }
+
+  private updateEnemySpecialHazards(dt: number): void {
+    for (let i = this.enemyCrescents.length - 1; i >= 0; i--) {
+      const c = this.enemyCrescents[i];
+      c.remaining -= dt;
+      c.x += c.vx * dt;
+      c.z += c.vz * dt;
+      c.mesh.position.set(c.x, c.y, c.z);
+      if (!c.hitPlayer && Math.hypot(this.px - c.x, this.pz - c.z) <= c.radius) {
+        c.hitPlayer = true;
+        this.damagePlayer(c.damage);
+      }
+      if (c.remaining <= 0 || c.hitPlayer) {
+        this.scene.remove(c.mesh);
+        c.mesh.geometry.dispose();
+        (c.mesh.material as THREE.Material).dispose();
+        this.enemyCrescents.splice(i, 1);
+      }
+    }
+
+    for (let i = this.enemyHazardPools.length - 1; i >= 0; i--) {
+      const p = this.enemyHazardPools[i];
+      p.remaining -= dt;
+      p.tickTimer -= dt;
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = THREE.MathUtils.clamp(p.remaining / 6.5, 0.18, 0.75);
+      if (p.tickTimer <= 0) {
+        p.tickTimer = 0.65;
+        this.spawnBurst(p.x + (Math.random() - 0.5) * 2, 0.25, p.z + (Math.random() - 0.5) * 2, p.colorHex, 4);
+        if (Math.hypot(this.px - p.x, this.pz - p.z) <= p.radius) {
+          this.damagePlayer(p.damage);
+        }
+      }
+      if (p.remaining <= 0) {
+        this.scene.remove(p.mesh);
+        p.mesh.geometry.dispose();
+        (p.mesh.material as THREE.Material).dispose();
+        this.enemyHazardPools.splice(i, 1);
+      }
+    }
+
+    for (let i = this.enemyBeams.length - 1; i >= 0; i--) {
+      const b = this.enemyBeams[i];
+      if (b.chargeTimer > 0) {
+        b.chargeTimer -= dt;
+        if (b.chargeTimer <= 0) {
+          b.telegraphMesh.visible = false;
+          b.mesh.visible = true;
+        }
+      } else {
+        b.activeTimer -= dt;
+        b.tickTimer -= dt;
+        if (b.tickTimer <= 0) {
+          b.tickTimer = 0.28;
+          const dx = this.px - b.x;
+          const dz = this.pz - b.z;
+          const dirX = Math.sin(b.yaw);
+          const dirZ = Math.cos(b.yaw);
+          const proj = dx * dirX + dz * dirZ;
+          if (proj >= 0 && proj <= b.length) {
+            const perp = Math.abs(dx * dirZ - dz * dirX);
+            if (perp <= 1.05) {
+              this.damagePlayer(b.damage);
+            }
+          }
+        }
+        if (b.activeTimer <= 0) {
+          this.scene.remove(b.mesh);
+          this.scene.remove(b.telegraphMesh);
+          b.mesh.geometry.dispose();
+          (b.mesh.material as THREE.Material).dispose();
+          b.telegraphMesh.geometry.dispose();
+          (b.telegraphMesh.material as THREE.Material).dispose();
+          this.enemyBeams.splice(i, 1);
+        }
+      }
     }
   }
 
@@ -4105,6 +4965,11 @@ export class GameEngine {
     if (idx === -1) return;
     this.enemies.splice(idx, 1);
     if (e.telegraphRing) this.scene.remove(e.telegraphRing);
+    if (e.specialRing) {
+      this.scene.remove(e.specialRing);
+      e.specialRing.geometry.dispose();
+      (e.specialRing.material as THREE.Material).dispose();
+    }
 
     audioEngine.playZombieDeath(e.category);
 
@@ -4572,23 +5437,31 @@ export class GameEngine {
       this.camPos.lerp(_camGoal, 1 - Math.exp(-3.5 * dt));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(_lookGoal);
-      this.keyLight.position.set(this.px + 18, 28, this.pz + 14);
+      this.keyLight.position.set(
+        this.px + this.keyLightOffsetX,
+        this.keyLightOffsetY,
+        this.pz + this.keyLightOffsetZ,
+      );
       this.keyLight.target.position.set(this.px, 0, this.pz);
       return;
     }
 
     const camSens = this.save.settings?.controls.cameraSensitivity ?? 1.0;
-    const invertSign = this.save.settings?.controls.invertCamera ? -1 : 1;
-    const aimOffset = (this.mouseAim || this.touchAim ? 2.2 : 0.8) * camSens;
-    const targetX = this.px + Math.sin(this.pyaw) * aimOffset * invertSign;
+    const aimOffset = this.mouseAim || this.touchAim ? 1.6 : 0.45;
+    const targetX = this.px + Math.sin(this.pyaw) * aimOffset;
     const targetZ = this.pz + Math.cos(this.pyaw) * aimOffset;
 
-    // Adapt isometric framing to wide landscape viewports without shrinking the survivor
+    // Horizontal Y-axis orbit ONLY (camYaw), locked ergonomic isometric pitch (0.72), zero Z roll
     const aspectBonus = THREE.MathUtils.clamp((this.camera.aspect - 1.35) * 2.4, 0, 2.8);
+    const baseDist = (19.6 + aspectBonus * 0.85) * this.camZoom;
+    const horizDist = Math.cos(this.camPitch) * baseDist;
+    const height = Math.sin(this.camPitch) * baseDist + 1.4;
+    const camOffX = Math.sin(this.camYaw) * horizDist;
+    const camOffZ = Math.cos(this.camYaw) * horizDist;
     _camGoal.set(
-      targetX + (4.4 + aspectBonus * 0.45) * invertSign,
-      14.2 + this.py * 0.35 + aspectBonus * 0.35,
-      targetZ + 13.4 + aspectBonus * 0.65,
+      targetX + camOffX,
+      height + this.py * 0.35,
+      targetZ + camOffZ,
     );
 
     // Anti-clipping camera occlusion check throttled to every 3rd frame or >0.18m motion for higher FPS
@@ -4620,7 +5493,7 @@ export class GameEngine {
       }
     }
 
-    const lambda = 7.5 + camSens * 1.2;
+    const lambda = 9.0 + camSens * 1.4;
     this.camPos.x = THREE.MathUtils.damp(this.camPos.x, _camGoal.x, lambda, dt);
     this.camPos.y = THREE.MathUtils.damp(this.camPos.y, _camGoal.y, lambda, dt);
     this.camPos.z = THREE.MathUtils.damp(this.camPos.z, _camGoal.z, lambda, dt);
@@ -4635,11 +5508,16 @@ export class GameEngine {
       this.camShake = Math.max(0, this.camShake - dt * 1.8);
     }
 
+    this.camera.up.set(0, 1, 0);
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
     _lookGoal.set(targetX, 1.0 + this.py * 0.4, targetZ);
     this.camera.lookAt(_lookGoal);
 
-    this.keyLight.position.set(this.px + 18, 28, this.pz + 14);
+    this.keyLight.position.set(
+      this.px + this.keyLightOffsetX,
+      this.keyLightOffsetY,
+      this.pz + this.keyLightOffsetZ,
+    );
     this.keyLight.target.position.set(this.px, 0, this.pz);
   }
 
@@ -4743,6 +5621,32 @@ export class GameEngine {
       this.scene.remove(this.strandedEntity.model.root);
       this.strandedEntity = null;
     }
+    this.playerRootTimer = 0;
+    if (this.playerRootMesh) {
+      this.scene.remove(this.playerRootMesh);
+      this.playerRootMesh = null;
+    }
+    for (const c of this.enemyCrescents) {
+      this.scene.remove(c.mesh);
+      c.mesh.geometry.dispose();
+      (c.mesh.material as THREE.Material).dispose();
+    }
+    this.enemyCrescents = [];
+    for (const p of this.enemyHazardPools) {
+      this.scene.remove(p.mesh);
+      p.mesh.geometry.dispose();
+      (p.mesh.material as THREE.Material).dispose();
+    }
+    this.enemyHazardPools = [];
+    for (const b of this.enemyBeams) {
+      this.scene.remove(b.mesh);
+      this.scene.remove(b.telegraphMesh);
+      b.mesh.geometry.dispose();
+      (b.mesh.material as THREE.Material).dispose();
+      b.telegraphMesh.geometry.dispose();
+      (b.telegraphMesh.material as THREE.Material).dispose();
+    }
+    this.enemyBeams = [];
   }
 
   private updateThrownGadgets(dt: number): void {
@@ -4975,7 +5879,8 @@ export class GameEngine {
       const sx = THREE.MathUtils.clamp(this.px + Math.cos(ang) * 14, -52, 52);
       const sz = THREE.MathUtils.clamp(this.pz + Math.sin(ang) * 14, -52, 52);
       if (Math.hypot(sx, sz) < 14) return;
-      const model = createZombieModel(this.textures, 'giant', 'overworld', 0xd97706);
+      const model = createZombieModel(this.textures, 'giant', 'overworld', 0xffaa00);
+      updateHumanoidEyeGlow(model, this.getEnemyEyeGlowFactor(), this.timer.getElapsed());
       model.root.position.set(sx, 0, sz);
       this.scene.add(model.root);
       this.spawnBurst(sx, 0.5, sz, 0xd97706, 18);
@@ -5190,7 +6095,8 @@ export class GameEngine {
     eventId: WorldEventId,
     name: string,
   ): void {
-    const model = createZombieModel(this.textures, category, 'overworld', eventId === 'blood_moon' ? 0xef4444 : undefined);
+    const model = createZombieModel(this.textures, category, 'overworld', eventId === 'blood_moon' ? 0xff2626 : undefined);
+    updateHumanoidEyeGlow(model, this.getEnemyEyeGlowFactor(), this.timer.getElapsed());
     model.root.position.set(x, 0, z);
     this.scene.add(model.root);
 
@@ -5233,6 +6139,7 @@ export class GameEngine {
     const model = isKing
       ? createZombieKingModel(this.textures)
       : createMutantBossModel(this.textures);
+    updateHumanoidEyeGlow(model, this.getEnemyEyeGlowFactor(), this.timer.getElapsed());
     model.root.position.set(bx, 0, bz);
     this.scene.add(model.root);
 
@@ -5468,7 +6375,7 @@ export class GameEngine {
 
   private notify(text: string, tone: 'amber' | 'blue' | 'emerald' | 'red'): void {
     this.notification = { text, tone, id: this.notifCounter++ };
-    this.notifTimer = 4.2;
+    this.notifTimer = 3.2;
     this.emitHud();
   }
 
@@ -5557,7 +6464,7 @@ export class GameEngine {
           id,
           label,
           distanceMeters: Math.round(dist),
-          angleDeg: (Math.atan2(dx, -dz) * 180) / Math.PI,
+          angleDeg: ((Math.atan2(dx, -dz) + this.camYaw) * 180) / Math.PI,
           colorHex,
           kind,
         });
@@ -5705,6 +6612,7 @@ export class GameEngine {
       arenaWave: this.arenaWave,
       bestArenaWave: this.save.bestArenaWave ?? 0,
       ambientZoneLabel: this.ambientZoneLabel,
+      playerRooted: this.playerRootTimer > 0,
     });
   }
 
@@ -5753,13 +6661,95 @@ export class GameEngine {
     if (this.screen !== 'playing') return;
     if (e.target !== this.renderer.domElement) return;
     audioEngine.unlock();
+    if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+      this.camDragPointerId = 1;
+      this.camDragLastX = e.clientX;
+      return;
+    }
     if (e.button === 0) this.mouseFire = true;
-    if (e.button === 2) this.mouseAim = true;
+    if (e.button === 2) {
+      this.mouseAim = true;
+      this.camDragPointerId = 2;
+      this.camDragLastX = e.clientX;
+    }
+  };
+
+  private onMouseMove = (e: MouseEvent): void => {
+    if (this.camDragPointerId !== null && this.screen === 'playing' && !this.introActive) {
+      const dx = e.clientX - this.camDragLastX;
+      this.camDragLastX = e.clientX;
+      const camSens = this.save.settings?.controls.cameraSensitivity ?? 1.0;
+      const inv = this.save.settings?.controls.invertCamera ? -1 : 1;
+      // Rotate camera strictly around vertical Y-axis (camYaw); X pitch & Z roll locked
+      this.camYaw += dx * 0.0065 * camSens * inv;
+    }
   };
 
   private onMouseUp = (e: MouseEvent): void => {
     if (e.button === 0) this.mouseFire = false;
     if (e.button === 2) this.mouseAim = false;
+    this.camDragPointerId = null;
+  };
+
+  private onTouchStart = (e: TouchEvent): void => {
+    if (e.target !== this.renderer.domElement || this.screen !== 'playing' || this.introActive) return;
+    if (e.touches.length === 2) {
+      this.pinchLastDist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY,
+      );
+      this.touchDragLastX = null;
+    } else if (e.touches.length === 1) {
+      this.touchDragLastX = e.touches[0].clientX;
+      this.pinchLastDist = null;
+    }
+  };
+
+  private onTouchMove = (e: TouchEvent): void => {
+    if (e.target !== this.renderer.domElement || this.screen !== 'playing' || this.introActive) return;
+    const camSens = this.save.settings?.controls.cameraSensitivity ?? 1.0;
+    const inv = this.save.settings?.controls.invertCamera ? -1 : 1;
+    if (e.touches.length === 2) {
+      const dist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY,
+      );
+      if (this.pinchLastDist !== null && dist > 1) {
+        const delta = (this.pinchLastDist - dist) * 0.0045 * camSens;
+        this.camZoom = THREE.MathUtils.clamp(this.camZoom + delta, 0.68, 1.48);
+      }
+      this.pinchLastDist = dist;
+    } else if (e.touches.length === 1 && this.touchDragLastX !== null) {
+      const dx = e.touches[0].clientX - this.touchDragLastX;
+      this.touchDragLastX = e.touches[0].clientX;
+      // Rotate camera strictly around vertical Y-axis (camYaw) on touch drag
+      this.camYaw += dx * 0.0065 * camSens * inv;
+    }
+  };
+
+  private onTouchEnd = (): void => {
+    this.touchDragLastX = null;
+    this.pinchLastDist = null;
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    if (e.target !== this.renderer.domElement || this.screen !== 'playing' || this.introActive) return;
+    e.preventDefault();
+    const camSens = this.save.settings?.controls.cameraSensitivity ?? 1.0;
+    this.camZoom = THREE.MathUtils.clamp(this.camZoom + e.deltaY * 0.0008 * camSens, 0.68, 1.48);
+  };
+
+  private onVisibilityChange = (): void => {
+    audioEngine.handleVisibilityChange(document.hidden);
+    if (document.hidden) {
+      this.clearHeldInputs();
+      saveGameSafe(this.save);
+    }
+  };
+
+  private onPageHide = (): void => {
+    audioEngine.suspendForExit();
+    saveGameSafe(this.save);
   };
 
   private onContextMenu = (e: MouseEvent): void => {
@@ -5787,6 +6777,7 @@ export class GameEngine {
     if (this.composer) {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
       this.composer.setSize(w, h);
+      this.bloomPass?.resolution.set(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
     }
   };
 
@@ -5800,10 +6791,18 @@ export class GameEngine {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('blur', this.clearHeldInputs);
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('pagehide', this.onPageHide);
+    window.addEventListener('beforeunload', this.onPageHide);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.renderer.domElement.addEventListener('touchstart', this.onTouchStart, { passive: true });
+    this.renderer.domElement.addEventListener('touchmove', this.onTouchMove, { passive: true });
+    this.renderer.domElement.addEventListener('touchend', this.onTouchEnd);
+    this.renderer.domElement.addEventListener('wheel', this.onWheel, { passive: false });
     this.renderer.domElement.addEventListener('webglcontextlost', this.onWebGlContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.onWebGlContextRestored);
   }
@@ -5811,6 +6810,7 @@ export class GameEngine {
   public dispose(): void {
     this.disposed = true;
     audioEngine.stopIntroNarration();
+    audioEngine.suspendForExit();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.timer.dispose();
@@ -5819,10 +6819,18 @@ export class GameEngine {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('blur', this.clearHeldInputs);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('pagehide', this.onPageHide);
+    window.removeEventListener('beforeunload', this.onPageHide);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.renderer.domElement.removeEventListener('touchstart', this.onTouchStart);
+    this.renderer.domElement.removeEventListener('touchmove', this.onTouchMove);
+    this.renderer.domElement.removeEventListener('touchend', this.onTouchEnd);
+    this.renderer.domElement.removeEventListener('wheel', this.onWheel);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onWebGlContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onWebGlContextRestored);
 
