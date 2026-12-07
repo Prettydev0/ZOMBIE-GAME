@@ -441,7 +441,7 @@ export class GameEngine {
   private readonly dashMaxCooldown = 1.45;
   private invulnTimer = 0;
   private onDungeonClearedExitCb?: (clearedZone: ZoneId) => void;
-  private onSectionTransitionCb?: (reason: 'dungeon_completed' | 'section_transition') => void;
+  private onSectionTransitionCb?: (reason: 'level_completed' | 'dungeon_completed' | 'section_transition') => void;
   private pausedByExternalOverlay = false;
   private pausedByConnectionLoss = false;
   private connectionBlocked = false;
@@ -722,7 +722,7 @@ export class GameEngine {
   }
 
   public setSectionTransitionHandler(
-    cb: (reason: 'dungeon_completed' | 'section_transition') => void,
+    cb: (reason: 'level_completed' | 'dungeon_completed' | 'section_transition') => void,
   ): void {
     this.onSectionTransitionCb = cb;
   }
@@ -1752,7 +1752,7 @@ export class GameEngine {
     this.emitHud();
   }
 
-  public enterZone(zone: ZoneId): boolean {
+  public enterZone(zone: ZoneId, options?: { suppressTransitionAd?: boolean }): boolean {
     const prevZone = this.save.currentZone;
     const exitedClearedDungeon =
       zone === 'overworld' &&
@@ -1775,11 +1775,17 @@ export class GameEngine {
     this.notify(`Entered ${getZoneDisplayName(zone)}`, 'blue');
     saveGameSafe(this.save);
     this.emitHud();
-    if (exitedClearedDungeon) {
+    if (!options?.suppressTransitionAd) {
+      if (exitedClearedDungeon) {
+        this.onDungeonClearedExitCb?.(prevZone);
+        this.onSectionTransitionCb?.('dungeon_completed');
+      } else if (exitedArenaAfterWaves) {
+        this.onSectionTransitionCb?.('level_completed');
+      } else if (exitedDungeon) {
+        this.onSectionTransitionCb?.('section_transition');
+      }
+    } else if (exitedClearedDungeon) {
       this.onDungeonClearedExitCb?.(prevZone);
-      this.onSectionTransitionCb?.('dungeon_completed');
-    } else if (exitedDungeon || exitedArenaAfterWaves) {
-      this.onSectionTransitionCb?.('section_transition');
     }
     return true;
   }
@@ -1798,6 +1804,7 @@ export class GameEngine {
     this.notify(`Mission Claimed: +${qDef.rewards.coins} Coins & +${qDef.rewards.xp} XP!`, 'amber');
     saveGameSafe(this.save);
     this.emitHud();
+    this.onSectionTransitionCb?.('level_completed');
   }
 
   public updateAudioSettings(next: AudioSettings): void {

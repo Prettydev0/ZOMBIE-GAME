@@ -692,7 +692,7 @@ export default function App() {
                     await adMobService.showInterstitialAtTransition('dungeon_completed');
                   } finally {
                     setAdActionBusy(false);
-                    engineRef.current?.enterZone('overworld');
+                    engineRef.current?.enterZone('overworld', { suppressTransitionAd: true });
                     engineRef.current?.setScreen('playing');
                   }
                 }}

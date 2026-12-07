@@ -3419,7 +3419,7 @@ export const Modals: React.FC<ModalsProps> = ({
                   <div className="rounded-lg border border-[#2d3642] bg-[#181d24] p-3.5 text-xs text-zinc-400 space-y-1.5">
                     <div className="font-bold text-zinc-200">UNDEAD HUNTZ · Advertising &amp; Consent Safeguards</div>
                     <p>
-                      • Optional full-screen ads on Android appear only at natural breaks (cleared dungeon exits, eligible Game Over recoveries, or returning from long runs) and never interrupt active combat.
+                      • Optional full-screen ads on Android appear only at natural breaks (completed missions/arena stages, cleared dungeon exits, or eligible Game Over recoveries) and never interrupt active combat.
                     </p>
                     <p>
                       • Rewarded ads (Field Revive, Health Boost, Bonus Coins, Weapon Overdrive &amp; Emergency Supply Drop) are strictly opt-in, grant rewards only after Google verifies completion, and include a 3-second combat resume countdown. No banner ads are used.

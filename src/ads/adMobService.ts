@@ -18,7 +18,8 @@ const ANDROID_TEST_REWARDED_ID = 'ca-app-pub-3940256099942544/5224354917';
 const INTERSTITIAL_MIN_SESSION_MS = 60_000;
 const INTERSTITIAL_COOLDOWN_MS = 120_000;
 const INTERSTITIAL_MAX_PER_SESSION = 3;
-const INTERSTITIAL_WAIT_IF_LOADING_MS = 1_600;
+const INTERSTITIAL_ON_DEMAND_WAIT_MS = 2_400;
+const INIT_IN_FLIGHT_WAIT_MS = 800;
 const REWARDED_PREPARE_WAIT_MS = 6_500;
 const AD_EXPIRATION_MS = 50 * 60_000;
 const AD_SHOW_FAILSAFE_TIMEOUT_MS = 90_000;
@@ -33,6 +34,7 @@ const PLACEMENT_COOLDOWN_MS: Record<RewardedPlacementKind, number> = {
 };
 
 export type InterstitialTransitionReason =
+  | 'level_completed'
   | 'dungeon_completed'
   | 'game_over_recovery'
   | 'section_transition';
@@ -704,10 +706,12 @@ class AdMobService {
   }
 
   /**
-   * Presents an interstitial ad strictly at natural transition moments
-   * (dungeon completion, eligible Game Over recovery, or major section breaks).
+   * Presents an interstitial ad strictly at natural non-combat transition moments
+   * (normal level/mission completion, dungeon completion, eligible Game Over recovery,
+   * or major section breaks).
    * Enforces minimum session play time, 2-minute cooldown, and 3-ad session cap.
-   * Immediately skips without blocking if offline, unavailable, or failed.
+   * Starts preloading and waits for a short bounded period if no interstitial is ready,
+   * never blocking gameplay indefinitely, and skips safely if unavailable or failed.
    */
   public async showInterstitialAtTransition(
     reason: InterstitialTransitionReason,
@@ -716,6 +720,10 @@ class AdMobService {
 
     if (!this.networkOnline || !this.state.isNativeAndroid || this.state.adShowing) {
       return false;
+    }
+
+    if ((!this.state.initialized || !this.state.canRequestAds) && this.initPromise) {
+      await Promise.race([this.initPromise, sleep(INIT_IN_FLIGHT_WAIT_MS)]);
     }
 
     if (!this.state.initialized || !this.state.canRequestAds) {
@@ -749,21 +757,6 @@ class AdMobService {
       }
     }
 
-    if (!this.state.interstitialReady) {
-      if (this.preloadInterstitialPromise) {
-        this.updateState({ adOverlayPhase: 'preparing_interstitial' });
-        await Promise.race([this.preloadInterstitialPromise, sleep(INTERSTITIAL_WAIT_IF_LOADING_MS)]);
-      } else {
-        void this.preloadInterstitial();
-      }
-    }
-
-    if (!this.state.interstitialReady) {
-      this.updateState({ adOverlayPhase: 'none' });
-      this.log(`Interstitial skipped (${reason}): ad not filled in time`);
-      return false;
-    }
-
     const seq = ++this.activeInterstitialShowSeq;
     this.activeInterstitialShowed = false;
     this.updateState({ adShowing: true, adOverlayPhase: 'preparing_interstitial' });
@@ -771,6 +764,17 @@ class AdMobService {
 
     let timeoutId: number | null = null;
     try {
+      if (!this.state.interstitialReady) {
+        this.log(`No interstitial preloaded for ${reason} — starting bounded preload wait`);
+        const preloadPromise = this.preloadInterstitialPromise ?? this.preloadInterstitial();
+        await Promise.race([preloadPromise, sleep(INTERSTITIAL_ON_DEMAND_WAIT_MS)]);
+      }
+
+      if (!this.state.interstitialReady || !this.networkOnline) {
+        this.log(`Interstitial skipped (${reason}): ad not filled within bounded window`);
+        return false;
+      }
+
       const closedPromise = new Promise<boolean>((resolve) => {
         this.activeInterstitialCloseResolver = resolve;
         if (typeof window !== 'undefined') {
@@ -798,7 +802,7 @@ class AdMobService {
       this.warn(`showInterstitial error (${reason})`, err);
       this.activeInterstitialCloseResolver = null;
       this.interstitialLoadedAt = 0;
-      this.updateState({ interstitialReady: false, adShowing: false });
+      this.updateState({ interstitialReady: false });
       void this.preloadInterstitial();
       return false;
     } finally {
@@ -855,15 +859,17 @@ class AdMobService {
     }
 
     const wasGameplayActive = this.audioBridge?.isGameplayActive?.() ?? false;
+    this.updateState({ adShowing: true, adOverlayPhase: 'preparing_rewarded' });
+    this.audioBridge?.onAdWillPresent();
 
     if (!this.state.rewardedReady) {
-      this.updateState({ adOverlayPhase: 'preparing_rewarded' });
       const loaded = await Promise.race([
         this.preloadRewarded(),
         sleep(REWARDED_PREPARE_WAIT_MS).then(() => this.state.rewardedReady),
       ]);
       if (!loaded && !this.state.rewardedReady) {
-        this.updateState({ adOverlayPhase: 'none' });
+        this.updateState({ adShowing: false, adOverlayPhase: 'none' });
+        this.audioBridge?.onAdDidDismiss();
         const msg = 'No rewarded video available right now. Please try again shortly.';
         this.showNotice(msg, 'error');
         return { rewarded: false, skipped: true, didShow: false, errorMessage: msg };
@@ -877,7 +883,6 @@ class AdMobService {
     this.activeRewardItem = undefined;
 
     this.updateState({ adShowing: true, adOverlayPhase: 'showing' });
-    this.audioBridge?.onAdWillPresent();
 
     let timeoutId: number | null = null;
     let finalResult: RewardedAdResult = { rewarded: false, skipped: true, didShow: false };
