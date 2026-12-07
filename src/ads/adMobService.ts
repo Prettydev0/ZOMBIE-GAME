@@ -760,9 +760,9 @@ class AdMobService {
     const seq = ++this.activeInterstitialShowSeq;
     this.activeInterstitialShowed = false;
     this.updateState({ adShowing: true, adOverlayPhase: 'preparing_interstitial' });
-    this.audioBridge?.onAdWillPresent();
 
     let timeoutId: number | null = null;
+    let pausedForAd = false;
     try {
       if (!this.state.interstitialReady) {
         this.log(`No interstitial preloaded for ${reason} — starting bounded preload wait`);
@@ -789,6 +789,8 @@ class AdMobService {
       });
 
       this.updateState({ adOverlayPhase: 'showing' });
+      this.audioBridge?.onAdWillPresent();
+      pausedForAd = true;
       this.log(`Showing Interstitial (${reason})...`);
       await AdMob.showInterstitial();
       const shown = await closedPromise;
@@ -810,7 +812,9 @@ class AdMobService {
         window.clearTimeout(timeoutId);
       }
       this.updateState({ adShowing: false, adOverlayPhase: 'none' });
-      this.audioBridge?.onAdDidDismiss();
+      if (pausedForAd) {
+        this.audioBridge?.onAdDidDismiss();
+      }
     }
   }
 
@@ -860,7 +864,6 @@ class AdMobService {
 
     const wasGameplayActive = this.audioBridge?.isGameplayActive?.() ?? false;
     this.updateState({ adShowing: true, adOverlayPhase: 'preparing_rewarded' });
-    this.audioBridge?.onAdWillPresent();
 
     if (!this.state.rewardedReady) {
       const loaded = await Promise.race([
@@ -869,7 +872,6 @@ class AdMobService {
       ]);
       if (!loaded && !this.state.rewardedReady) {
         this.updateState({ adShowing: false, adOverlayPhase: 'none' });
-        this.audioBridge?.onAdDidDismiss();
         const msg = 'No rewarded video available right now. Please try again shortly.';
         this.showNotice(msg, 'error');
         return { rewarded: false, skipped: true, didShow: false, errorMessage: msg };
@@ -885,6 +887,7 @@ class AdMobService {
     this.updateState({ adShowing: true, adOverlayPhase: 'showing' });
 
     let timeoutId: number | null = null;
+    let pausedForAd = false;
     let finalResult: RewardedAdResult = { rewarded: false, skipped: true, didShow: false };
     try {
       const closedPromise = new Promise<RewardedAdResult>((resolve) => {
@@ -905,6 +908,8 @@ class AdMobService {
         }
       });
 
+      this.audioBridge?.onAdWillPresent();
+      pausedForAd = true;
       this.log(`Showing Rewarded ad (${kind})...`);
       await AdMob.showRewardVideoAd();
       finalResult = await closedPromise;
@@ -962,7 +967,9 @@ class AdMobService {
       this.updateState({ adOverlayPhase: 'none', countdownSec: 0, countdownLabel: '' });
     }
 
-    this.audioBridge?.onAdDidDismiss();
+    if (pausedForAd) {
+      this.audioBridge?.onAdDidDismiss();
+    }
     return finalResult;
   }
 }
