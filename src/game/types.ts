@@ -612,4 +612,5 @@ export interface HudSnapshot {
   ambientZoneLabel?: string;
   playerRooted?: boolean;
   bossSpecialLabel?: string;
+  weaponOverdriveRemaining?: number;
 }

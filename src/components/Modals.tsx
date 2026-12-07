@@ -110,6 +110,9 @@ interface ModalsProps {
   adState?: AdServiceState;
   adActionBusy?: boolean;
   onWatchRewardedSupplyDrop?: () => Promise<boolean>;
+  onWatchRewardedHealthBoost?: () => Promise<boolean>;
+  onWatchRewardedBonusCoins?: () => Promise<boolean>;
+  onWatchRewardedWeaponBonus?: () => Promise<boolean>;
   onOpenPrivacyConsent?: () => Promise<{ opened: boolean; message: string }>;
 }
 
@@ -505,6 +508,9 @@ export const Modals: React.FC<ModalsProps> = ({
   adState,
   adActionBusy = false,
   onWatchRewardedSupplyDrop,
+  onWatchRewardedHealthBoost,
+  onWatchRewardedBonusCoins,
+  onWatchRewardedWeaponBonus,
   onOpenPrivacyConsent,
 }) => {
   const [baseTab, setBaseTab] = useState<'upgrades' | 'allies' | 'mods' | 'defenses'>('upgrades');
@@ -1152,6 +1158,32 @@ export const Modals: React.FC<ModalsProps> = ({
                     ))}
                   </div>
 
+                  {/* Optional Rewarded Ad: Weapon Bonus Overdrive */}
+                  {adState?.isNativeAndroid && adState.canRequestAds && onWatchRewardedWeaponBonus && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-400/50 bg-gradient-to-r from-[#23140f] to-[#161c24] p-3">
+                      <div>
+                        <div className="font-display text-sm font-bold uppercase tracking-wide text-orange-300">
+                          Weapon Bonus Overdrive (+80 Ammo &amp; +30% DMG for 3m)
+                        </div>
+                        <div className="text-xs text-zinc-300">
+                          Optional — Watch a short video ad to supercharge weapon damage &amp; reload ammo.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={adActionBusy || (adState.cooldownsSec?.weapon_bonus ?? 0) > 0}
+                        onClick={() => void onWatchRewardedWeaponBonus()}
+                        className="min-h-[40px] rounded-lg border border-orange-300/70 bg-gradient-to-r from-orange-500 to-amber-400 px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-zinc-950 hover:brightness-110 disabled:border-zinc-700 disabled:bg-none disabled:bg-zinc-800 disabled:text-zinc-400"
+                      >
+                        {(adState.cooldownsSec?.weapon_bonus ?? 0) > 0
+                          ? `Cooldown ${adState.cooldownsSec.weapon_bonus}s`
+                          : adActionBusy
+                          ? 'Preparing Ad...'
+                          : 'Watch Ad · Weapon Bonus'}
+                      </button>
+                    </div>
+                  )}
+
                   {/* Weapons Grid */}
                   <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                     {filteredFirearms.map((w) => {
@@ -1500,34 +1532,57 @@ export const Modals: React.FC<ModalsProps> = ({
                     })}
                   </div>
 
-                  {adState?.isNativeAndroid && adState.canRequestAds && onWatchRewardedSupplyDrop && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/45 bg-[#12211c] p-3.5">
-                      <div>
-                        <div className="text-sm font-bold text-emerald-300">
-                          Emergency Supply Drop (+60 Ammo &amp; +1 Medkit)
+                  {adState?.isNativeAndroid && adState.canRequestAds && (onWatchRewardedHealthBoost || onWatchRewardedSupplyDrop) && (
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      {onWatchRewardedHealthBoost && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400/55 bg-gradient-to-r from-[#10261c] to-[#151e26] p-3.5">
+                          <div>
+                            <div className="font-display text-sm font-bold uppercase tracking-wide text-emerald-300">
+                              Field Health Boost (Full HP &amp; +2 Medkits)
+                            </div>
+                            <div className="text-xs text-zinc-300">
+                              Optional — Restore 100% HP &amp; receive 2 trauma kits after watching an ad.
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={adActionBusy || (adState.cooldownsSec?.health_boost ?? 0) > 0}
+                            onClick={() => void onWatchRewardedHealthBoost()}
+                            className="min-h-[40px] rounded-lg bg-gradient-to-r from-emerald-500 to-lime-400 px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-zinc-950 hover:brightness-110 disabled:bg-none disabled:bg-zinc-700 disabled:text-zinc-400"
+                          >
+                            {(adState.cooldownsSec?.health_boost ?? 0) > 0
+                              ? `Cooldown ${adState.cooldownsSec.health_boost}s`
+                              : adActionBusy
+                              ? 'Preparing Ad...'
+                              : 'Watch Ad · Health Boost'}
+                          </button>
                         </div>
-                        <div className="text-xs text-zinc-300">
-                          Optional supply drop delivered after watching a short video ad.
+                      )}
+
+                      {onWatchRewardedSupplyDrop && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/45 bg-gradient-to-r from-[#11202c] to-[#161d24] p-3.5">
+                          <div>
+                            <div className="font-display text-sm font-bold uppercase tracking-wide text-sky-300">
+                              Emergency Supply Drop (+60 Ammo &amp; +1 Medkit)
+                            </div>
+                            <div className="text-xs text-zinc-300">
+                              Optional emergency crate delivered after watching a short video ad.
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={adActionBusy || adState.supplyDropCooldownSec > 0}
+                            onClick={() => void onWatchRewardedSupplyDrop()}
+                            className="min-h-[40px] rounded-lg bg-gradient-to-r from-sky-400 to-cyan-300 px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-zinc-950 hover:brightness-110 disabled:bg-none disabled:bg-zinc-700 disabled:text-zinc-400"
+                          >
+                            {adState.supplyDropCooldownSec > 0
+                              ? `Cooldown ${adState.supplyDropCooldownSec}s`
+                              : adActionBusy
+                              ? 'Preparing Ad...'
+                              : 'Watch Ad · Supply Drop'}
+                          </button>
                         </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={
-                          adActionBusy ||
-                          !adState.rewardedReady ||
-                          adState.supplyDropCooldownSec > 0
-                        }
-                        onClick={() => void onWatchRewardedSupplyDrop()}
-                        className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-black uppercase tracking-wider text-zinc-950 hover:bg-emerald-400 disabled:bg-zinc-700 disabled:text-zinc-400"
-                      >
-                        {adState.supplyDropCooldownSec > 0
-                          ? `Cooldown ${adState.supplyDropCooldownSec}s`
-                          : adActionBusy
-                          ? 'Loading Ad...'
-                          : !adState.rewardedReady
-                          ? 'Preparing Ad...'
-                          : 'Watch Ad · Claim Free'}
-                      </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1597,9 +1652,35 @@ export const Modals: React.FC<ModalsProps> = ({
                 </div>
               )}
 
-              {/* Tab 6: Special Items & Base Materials */}
+              {/* Tab 6: Special Items, Bonus Coins & Base Materials */}
               {shopTab === 'special' && (
-                <div className="grid gap-2.5 sm:grid-cols-3">
+                <div className="space-y-3">
+                  {adState?.isNativeAndroid && adState.canRequestAds && onWatchRewardedBonusCoins && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/55 bg-gradient-to-r from-[#241c0d] to-[#171d24] p-3.5">
+                      <div>
+                        <div className="font-display text-sm font-bold uppercase tracking-wide text-amber-300">
+                          Bonus Supply Credit (+{(300 + Math.min(2000, hud.playerLevel * 12)).toLocaleString()} Coins)
+                        </div>
+                        <div className="text-xs text-zinc-300">
+                          Optional — Watch a rewarded video ad to earn scaled bonus survival coins.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={adActionBusy || (adState.cooldownsSec?.bonus_coins ?? 0) > 0}
+                        onClick={() => void onWatchRewardedBonusCoins()}
+                        className="min-h-[40px] rounded-lg bg-gradient-to-r from-amber-400 to-yellow-300 px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-zinc-950 hover:brightness-110 disabled:bg-none disabled:bg-zinc-700 disabled:text-zinc-400"
+                      >
+                        {(adState.cooldownsSec?.bonus_coins ?? 0) > 0
+                          ? `Cooldown ${adState.cooldownsSec.bonus_coins}s`
+                          : adActionBusy
+                          ? 'Preparing Ad...'
+                          : 'Watch Ad · Bonus Coins'}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid gap-2.5 sm:grid-cols-3">
                   {[
                     {
                       kind: 'scrap' as ShopBuyKind,
@@ -1647,6 +1728,7 @@ export const Modals: React.FC<ModalsProps> = ({
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               )}
             </div>
@@ -3335,12 +3417,12 @@ export const Modals: React.FC<ModalsProps> = ({
                   </div>
 
                   <div className="rounded-lg border border-[#2d3642] bg-[#181d24] p-3.5 text-xs text-zinc-400 space-y-1.5">
-                    <div className="font-bold text-zinc-200">Advertising &amp; Consent Safeguards</div>
+                    <div className="font-bold text-zinc-200">UNDEAD HUNTZ · Advertising &amp; Consent Safeguards</div>
                     <p>
-                      • Optional full-screen ads on Android appear only at natural breaks (Game Over recovery or exiting a cleared dungeon) and never interrupt active combat.
+                      • Optional full-screen ads on Android appear only at natural breaks (cleared dungeon exits, eligible Game Over recoveries, or returning from long runs) and never interrupt active combat.
                     </p>
                     <p>
-                      • Rewarded ads (Field Revive &amp; Emergency Supply Drop) are strictly opt-in and only grant rewards after verified completion. No banner ads are used.
+                      • Rewarded ads (Field Revive, Health Boost, Bonus Coins, Weapon Overdrive &amp; Emergency Supply Drop) are strictly opt-in, grant rewards only after Google verifies completion, and include a 3-second combat resume countdown. No banner ads are used.
                     </p>
                   </div>
                 </div>

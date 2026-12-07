@@ -1,12 +1,12 @@
 {
-  "name": "Zombie Hunters Adventure",
-  "short_name": "Zombie Hunters",
-  "description": "3D Open-World Zombie Survival Action RPG with Base Building, World Events, and Ten Dungeons.",
+  "name": "UNDEAD HUNTZ",
+  "short_name": "UNDEAD HUNTZ",
+  "description": "3D Open-World Zombie Action Survival RPG with Fortified Base Building, World Events, and Ten Dungeons.",
   "start_url": "/",
   "display": "fullscreen",
   "orientation": "landscape",
-  "background_color": "#0e1114",
-  "theme_color": "#0e1114",
+  "background_color": "#090b0f",
+  "theme_color": "#090b0f",
   "icons": [
     {
       "src": "/icon-512.png",

@@ -1,22 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  ArrowUp,
-  Bomb,
-  Check,
-  Crosshair,
-  Flame,
-  Hand,
-  HeartPulse,
-  Move,
-  RefreshCw,
-  Repeat,
-  RotateCcw,
-  Sparkles,
-  Wind,
-  X,
-  Zap,
-} from 'lucide-react';
+import { AlertTriangle, Check, Move, RotateCcw, X } from 'lucide-react';
 import {
   CustomHudLayout,
   HUD_CONTROL_META,
@@ -25,6 +8,20 @@ import {
   sanitizeHudLayout,
 } from '../game/settings';
 import { HudControlId } from '../game/types';
+import {
+  AdrenalineSyringeSvg,
+  AimScopeSvg,
+  DashWindSvg,
+  FireTriggerSvg,
+  GadgetSvg,
+  InteractActionSvg,
+  JumpActionSvg,
+  MedkitCrossSvg,
+  ReloadMagSvg,
+  SprintBoltSvg,
+  SwapGunSvg,
+  TorchBeamSvg,
+} from './MobileControls';
 
 interface HudEditorOverlayProps {
   visible: boolean;
@@ -34,19 +31,19 @@ interface HudEditorOverlayProps {
 }
 
 const CONTROL_ICONS: Record<HudControlId, React.ReactNode> = {
-  joystick: <Move className="h-5 w-5" />,
-  fire: <Crosshair className="h-6 w-6" />,
-  aim: <Crosshair className="h-4 w-4" />,
-  reload: <RefreshCw className="h-4 w-4" />,
-  jump: <ArrowUp className="h-4 w-4" />,
-  sprint: <Zap className="h-4 w-4" />,
-  switch_weapon: <Repeat className="h-4 w-4" />,
-  torch: <Flame className="h-4 w-4" />,
-  medkit: <HeartPulse className="h-4 w-4" />,
-  adrenaline: <Sparkles className="h-4 w-4" />,
-  interact: <Hand className="h-4 w-4" />,
-  dash: <Wind className="h-4 w-4" />,
-  throwable: <Bomb className="h-4 w-4" />,
+  joystick: <Move className="h-5 w-5 text-emerald-400" />,
+  fire: <FireTriggerSvg className="h-7 w-7" />,
+  aim: <AimScopeSvg className="h-5 w-5" />,
+  reload: <ReloadMagSvg className="h-5 w-5" />,
+  jump: <JumpActionSvg className="h-5 w-5" />,
+  sprint: <SprintBoltSvg className="h-5 w-5" />,
+  switch_weapon: <SwapGunSvg className="h-5 w-5" />,
+  torch: <TorchBeamSvg className="h-5 w-5" />,
+  medkit: <MedkitCrossSvg className="h-5 w-5" />,
+  adrenaline: <AdrenalineSyringeSvg className="h-5 w-5" />,
+  interact: <InteractActionSvg className="h-4 w-4 invert" />,
+  dash: <DashWindSvg className="h-5 w-5" />,
+  throwable: <GadgetSvg kind="grenade" colorHex="#22c55e" className="h-5 w-5" />,
 };
 
 export const HudEditorOverlay: React.FC<HudEditorOverlayProps> = ({
@@ -136,22 +133,22 @@ export const HudEditorOverlay: React.FC<HudEditorOverlayProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 select-none bg-[#0a0d12]/80">
+    <div className="fixed inset-0 z-50 select-none bg-[#080b0f]/82">
       {/* Subtle layout placement grid */}
       <div
         className="pointer-events-none absolute inset-0 opacity-20"
         style={{
           backgroundImage:
-            'linear-gradient(to right, #38bdf8 1px, transparent 1px), linear-gradient(to bottom, #38bdf8 1px, transparent 1px)',
+            'linear-gradient(to right, #22c55e 1px, transparent 1px), linear-gradient(to bottom, #22c55e 1px, transparent 1px)',
           backgroundSize: '48px 48px',
         }}
       />
 
       {/* Top Toolbar */}
-      <div className="relative z-20 mx-auto mt-[max(0.5rem,env(safe-area-inset-top))] flex max-w-4xl flex-wrap items-center justify-between gap-2 rounded-xl border border-[#34404e] bg-[#12161d] px-3 py-2 shadow-2xl">
+      <div className="relative z-20 mx-auto mt-[max(0.5rem,env(safe-area-inset-top))] flex max-w-4xl flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-[#11161d] px-3 py-2 shadow-2xl">
         <div className="flex flex-wrap items-center gap-3">
           <div>
-            <div className="text-xs font-black uppercase tracking-wider text-amber-400">
+            <div className="font-display text-xs font-bold uppercase tracking-wider text-emerald-400">
               Custom HUD Layout Editor
             </div>
             <div className="text-[10px] text-zinc-400">
@@ -178,9 +175,9 @@ export const HudEditorOverlay: React.FC<HudEditorOverlayProps> = ({
               step={0.05}
               value={selectedSlot.scale}
               onChange={(e) => updateSelectedProp('scale', parseFloat(e.target.value))}
-              className="w-20 accent-amber-500"
+              className="w-20 accent-emerald-500"
             />
-            <span className="w-9 text-right font-mono tabular-nums text-amber-300">
+            <span className="w-9 text-right font-mono-tech tabular-nums text-emerald-300">
               {selectedSlot.scale.toFixed(2)}x
             </span>
           </label>
@@ -195,7 +192,7 @@ export const HudEditorOverlay: React.FC<HudEditorOverlayProps> = ({
               onChange={(e) => updateSelectedProp('opacity', parseFloat(e.target.value))}
               className="w-20 accent-sky-400"
             />
-            <span className="w-9 text-right font-mono tabular-nums text-sky-300">
+            <span className="w-9 text-right font-mono-tech tabular-nums text-sky-300">
               {Math.round(selectedSlot.opacity * 100)}%
             </span>
           </label>
@@ -228,7 +225,7 @@ export const HudEditorOverlay: React.FC<HudEditorOverlayProps> = ({
           <button
             type="button"
             onClick={() => onSave(sanitizeHudLayout(draft))}
-            className="flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-black uppercase text-zinc-950 hover:bg-amber-400"
+            className="flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-black uppercase text-zinc-950 hover:bg-emerald-400"
           >
             <Check className="h-3.5 w-3.5" />
             <span>Save Layout</span>
@@ -242,8 +239,8 @@ export const HudEditorOverlay: React.FC<HudEditorOverlayProps> = ({
         const isSel = selected === meta.id;
         const isWarn = overlappingIds.has(meta.id);
         const sizePx = meta.baseSize;
-        const widthPx = meta.id === 'interact' ? 88 : sizePx;
-        const heightPx = meta.id === 'interact' ? 42 : sizePx;
+        const widthPx = meta.id === 'interact' ? 92 : sizePx;
+        const heightPx = meta.id === 'interact' ? 44 : sizePx;
 
         return (
           <div
@@ -262,17 +259,17 @@ export const HudEditorOverlay: React.FC<HudEditorOverlayProps> = ({
               touchAction: 'none',
             }}
             className={`absolute z-10 flex cursor-grab flex-col items-center justify-center border-2 shadow-xl active:cursor-grabbing ${
-              meta.id === 'joystick' || meta.id === 'fire' ? 'rounded-full' : 'rounded-xl'
+              meta.id === 'joystick' || meta.id === 'fire' ? 'rounded-full' : 'rounded-2xl'
             } ${
               isWarn
                 ? 'border-red-500 bg-red-950/80 text-red-200'
                 : isSel
-                ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
                 : 'border-[#3b4757] bg-[#141920]/90 text-zinc-200'
             }`}
           >
             {CONTROL_ICONS[meta.id]}
-            <span className="mt-0.5 text-[8px] font-black uppercase tracking-tight">
+            <span className="mt-0.5 font-display text-[8px] font-bold uppercase tracking-tight">
               {meta.shortLabel}
             </span>
           </div>

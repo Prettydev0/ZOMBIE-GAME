@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.survivorsadventure.game',
-  appName: 'Zombie Hunters Adventure',
+  appName: 'UNDEAD HUNTZ',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

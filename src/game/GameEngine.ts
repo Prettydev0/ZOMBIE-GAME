@@ -435,11 +435,13 @@ export class GameEngine {
   private keyLightOffsetZ = 14;
 
   // Dodge Dash, Throwables, Combo, Slow-Mo, Traps, Bike, Garden, Arena, Encounters
+  private weaponOverdriveTimer = 0;
   private dashTimer = 0;
   private dashCooldown = 0;
   private readonly dashMaxCooldown = 1.45;
   private invulnTimer = 0;
   private onDungeonClearedExitCb?: (clearedZone: ZoneId) => void;
+  private onSectionTransitionCb?: (reason: 'dungeon_completed' | 'section_transition') => void;
   private pausedByExternalOverlay = false;
   private pausedByConnectionLoss = false;
   private connectionBlocked = false;
@@ -719,6 +721,12 @@ export class GameEngine {
     this.onDungeonClearedExitCb = cb;
   }
 
+  public setSectionTransitionHandler(
+    cb: (reason: 'dungeon_completed' | 'section_transition') => void,
+  ): void {
+    this.onSectionTransitionCb = cb;
+  }
+
   public startNewGame(): void {
     if (this.connectionBlocked) return;
     audioEngine.unlock();
@@ -831,6 +839,10 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public getScreen(): ScreenMode {
+    return this.screen;
+  }
+
   public respawnAtBase(): void {
     audioEngine.unlock();
     this.save.playerHp = this.save.playerMaxHp;
@@ -864,6 +876,36 @@ export class GameEngine {
     this.save.inventory.medkits += 1;
     audioEngine.playChestOpen();
     this.notify('Emergency Supply Drop: +60 Ammo & +1 Medkit!', 'emerald');
+    saveGameSafe(this.save);
+    this.emitHud();
+  }
+
+  public grantAdHealthBoost(): void {
+    this.save.playerHp = this.save.playerMaxHp;
+    this.save.inventory.medkits += 2;
+    this.spawnBurst(this.px, 1.3, this.pz, 0x22c55e, 18);
+    audioEngine.playChestOpen();
+    this.notify('Ad Health Boost: Full HP Restored & +2 Trauma Medkits!', 'emerald');
+    saveGameSafe(this.save);
+    this.emitHud();
+  }
+
+  public grantAdBonusCoins(): number {
+    const bonus = 300 + Math.min(2000, this.save.playerLevel * 12);
+    this.save.coins += bonus;
+    audioEngine.playLevelUp();
+    this.notify(`Bonus Supply Credit: +${bonus.toLocaleString()} Coins!`, 'amber');
+    saveGameSafe(this.save);
+    this.emitHud();
+    return bonus;
+  }
+
+  public grantAdWeaponBonus(): void {
+    this.save.inventory.ammoReserve += 80;
+    this.weaponOverdriveTimer = 180;
+    this.spawnBurst(this.px, 1.3, this.pz, 0xf97316, 18);
+    audioEngine.playLevelUp();
+    this.notify('Armory Overdrive: +80 Ammo & +30% Weapon Damage (3m)!', 'amber');
     saveGameSafe(this.save);
     this.emitHud();
   }
@@ -1717,6 +1759,10 @@ export class GameEngine {
       prevZone.startsWith('dungeon_') &&
       Boolean(this.save.story.bossesDefeated[prevZone]);
 
+    const exitedDungeon = zone === 'overworld' && prevZone.startsWith('dungeon_');
+    const exitedArenaAfterWaves =
+      zone === 'overworld' && prevZone === 'arena' && this.arenaWave >= 2;
+
     if (zone !== 'overworld') {
       const d = DUNGEONS.find((dn) => dn.id === zone);
       if (d && this.save.playerLevel < d.requiredLevel) {
@@ -1731,6 +1777,9 @@ export class GameEngine {
     this.emitHud();
     if (exitedClearedDungeon) {
       this.onDungeonClearedExitCb?.(prevZone);
+      this.onSectionTransitionCb?.('dungeon_completed');
+    } else if (exitedDungeon || exitedArenaAfterWaves) {
+      this.onSectionTransitionCb?.('section_transition');
     }
     return true;
   }
@@ -3559,6 +3608,9 @@ export class GameEngine {
     if (this.adrenalineTimer > 0) {
       this.adrenalineTimer = Math.max(0, this.adrenalineTimer - dt);
     }
+    if (this.weaponOverdriveTimer > 0) {
+      this.weaponOverdriveTimer = Math.max(0, this.weaponOverdriveTimer - dt);
+    }
     if (this.muzzleLightTimer > 0) {
       this.muzzleLightTimer = Math.max(0, this.muzzleLightTimer - dt);
       this.muzzleLight.intensity = (this.muzzleLightTimer / 0.08) * 5.0;
@@ -4029,10 +4081,12 @@ export class GameEngine {
   private firePlayerWeapon(): void {
     const w = WEAPONS[this.save.inventory.equippedWeapon];
     if (!w) return;
-    const dmgMult = this.adrenalineTimer > 0 ? 1.25 : 1.0;
+    const dmgMult =
+      (this.adrenalineTimer > 0 ? 1.25 : 1.0) * (this.weaponOverdriveTimer > 0 ? 1.3 : 1.0);
+    const rateMult = this.weaponOverdriveTimer > 0 ? 1.2 : 1.0;
 
     if (w.isMelee) {
-      this.fireCooldown = 1 / w.fireRate;
+      this.fireCooldown = 1 / (w.fireRate * rateMult);
       this.playerModel.collectTimer = 0.35;
       audioEngine.playWeaponFire(w.id, w.category);
 
@@ -4067,7 +4121,7 @@ export class GameEngine {
     const modProf = this.getWeaponModProfile(w.id);
     mag -= w.ammoCostPerShot;
     this.save.inventory.weaponMag[w.id] = mag;
-    this.fireCooldown = 1 / w.fireRate;
+    this.fireCooldown = 1 / (w.fireRate * rateMult);
     this.playerModel.shootRecoil = 1.0;
     if (this.cachedSettings.gameplay.cameraShake) {
       this.camShake = Math.max(this.camShake, w.category === 'shotgun' || w.category === 'launcher' ? 0.24 : 0.08);
@@ -6647,6 +6701,7 @@ export class GameEngine {
       bestArenaWave: this.save.bestArenaWave ?? 0,
       ambientZoneLabel: this.ambientZoneLabel,
       playerRooted: this.playerRootTimer > 0,
+      weaponOverdriveRemaining: Math.ceil(this.weaponOverdriveTimer),
     });
   }
 

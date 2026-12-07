@@ -136,8 +136,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const showFps = hud.settings?.performance.showFps ?? false;
 
   const panelSurface = highContrast
-    ? 'border-zinc-100/85 bg-[#0b1017]/96'
-    : 'border-[#39485a] bg-[#131a23]/92';
+    ? 'border-zinc-100/85 bg-[#0a0d13]/96'
+    : 'border-[#334154] bg-gradient-to-b from-[#131922]/94 to-[#0b0f15]/96';
   const baseTextClass = textSize === 'large' ? 'text-xs' : textSize === 'small' ? 'text-[9px]' : 'text-[10px]';
 
   const activeQuestDef =
@@ -203,10 +203,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         >
           <div className={`rounded-xl border px-2.5 py-1.5 shadow-lg ${panelSurface}`}>
             <div className="mb-1 flex items-center justify-between gap-1.5">
-              <span className="shrink-0 whitespace-nowrap rounded-md bg-gradient-to-r from-amber-400 to-orange-500 px-1.5 py-0.5 text-[10px] font-black text-zinc-950 tabular-nums shadow">
+              <span className="font-display shrink-0 whitespace-nowrap rounded-md bg-gradient-to-r from-emerald-400 to-lime-400 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950 tabular-nums shadow">
                 LV {hud.playerLevel}
               </span>
-              <span className={`truncate font-bold text-sky-100 ${baseTextClass}`}>{hud.zoneName}</span>
+              <span className={`truncate font-display font-bold uppercase tracking-wide text-zinc-100 ${baseTextClass}`}>{hud.zoneName}</span>
             </div>
 
             {/* Vibrant Segmented Health Bar */}
@@ -324,8 +324,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
 
           {hud.adrenalineRemaining > 0 && (
-            <div className="pointer-events-none rounded border border-amber-500/70 bg-[#261c0e]/92 px-2 py-0.5 text-[10px] font-bold text-amber-300 tabular-nums">
+            <div className="pointer-events-none rounded border border-amber-500/70 bg-[#261c0e]/92 px-2 py-0.5 font-display text-[10px] font-bold text-amber-300 tabular-nums">
               ADRENALINE {hud.adrenalineRemaining}s
+            </div>
+          )}
+
+          {(hud.weaponOverdriveRemaining ?? 0) > 0 && (
+            <div className="pointer-events-none rounded border border-orange-400/80 bg-[#28130d]/94 px-2 py-0.5 font-display text-[10px] font-bold text-orange-300 tabular-nums shadow">
+              OVERDRIVE +30% DMG · {hud.weaponOverdriveRemaining}s
             </div>
           )}
 
@@ -769,7 +775,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             />
           )}
           <div className="flex items-center gap-1.5">
-            <span className="font-bold text-zinc-100 whitespace-nowrap">{weapon.name}</span>
+            <span className="font-display font-bold tracking-wide text-zinc-100 whitespace-nowrap">{weapon.name}</span>
             <span
               className="rounded px-1.5 py-0.5 text-[9px] font-black uppercase whitespace-nowrap"
               style={{ color: weaponRarity.color, backgroundColor: weaponRarity.bg }}
@@ -779,11 +785,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
           <div className="h-3.5 w-px bg-white/15" />
           {!weapon.isMelee ? (
-            <span className="font-mono text-xs font-bold tabular-nums text-amber-300 whitespace-nowrap">
+            <span className="font-mono-tech text-xs font-bold tabular-nums text-emerald-300 whitespace-nowrap">
               {hud.isReloading ? 'RELOAD...' : `${hud.magAmmo}/${hud.ammoReserve}`}
             </span>
           ) : (
-            <span className="text-[10px] font-bold text-sky-400 whitespace-nowrap">MINING</span>
+            <span className="font-display text-[10px] font-bold text-sky-400 whitespace-nowrap">MINING</span>
           )}
         </div>
 
