@@ -35,7 +35,7 @@
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
 
-        <!-- AdMob Application ID (references @string/admob_app_id test ID) -->
+        <!-- AdMob Application ID (references @string/admob_app_id; production APP_ID injected during Android CI build) -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="@string/admob_app_id" />

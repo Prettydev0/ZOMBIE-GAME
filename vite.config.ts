@@ -11,12 +11,15 @@ function pickEnvValue(env: Record<string, string>, keys: string[]): string {
   return '';
 }
 
-const TEST_INTERSTITIAL_ID = 'ca-app-pub-3940256099942544/1033173712';
-const TEST_REWARDED_ID = 'ca-app-pub-3940256099942544/5224354917';
+const ADMOB_GOOGLE_TEST_PUBLISHER = '3940256099942544';
 const ADMOB_UNIT_ID_RE = /^ca-app-pub-\d{16}\/\d{10}$/;
 
-function isLiveAdUnitId(value: string, testId: string): boolean {
-  return Boolean(value && ADMOB_UNIT_ID_RE.test(value) && value !== testId);
+function isLiveAdUnitId(value: string): boolean {
+  return Boolean(
+    value &&
+      ADMOB_UNIT_ID_RE.test(value) &&
+      !value.startsWith(`ca-app-pub-${ADMOB_GOOGLE_TEST_PUBLISHER}/`),
+  );
 }
 
 export default defineConfig(({ mode }) => {
@@ -35,10 +38,13 @@ export default defineConfig(({ mode }) => {
     'REWARDED_AD_UNIT_ID',
     'ADMOB_REWARDED_UNIT_ID',
   ]);
-  const interstitialIsProd = isLiveAdUnitId(interstitialAdUnitId, TEST_INTERSTITIAL_ID);
-  const rewardedIsProd = isLiveAdUnitId(rewardedAdUnitId, TEST_REWARDED_ID);
+  const interstitialIsProd = isLiveAdUnitId(interstitialAdUnitId);
+  const rewardedIsProd = isLiveAdUnitId(rewardedAdUnitId);
 
-  if (process.env.REQUIRE_REAL_ADMOB === 'true' && (!interstitialIsProd || !rewardedIsProd)) {
+  const requireRealAdMob =
+    process.env.REQUIRE_REAL_ADMOB === 'true' || process.env.GITHUB_ACTIONS === 'true';
+
+  if (requireRealAdMob && (!interstitialIsProd || !rewardedIsProd)) {
     throw new Error(
       `Production AdMob build requires valid non-test VITE_ADMOB_INTERSTITIAL_ID (${interstitialIsProd ? 'ok' : 'invalid/missing'}) and VITE_ADMOB_REWARDED_ID (${rewardedIsProd ? 'ok' : 'invalid/missing'}).`,
     );

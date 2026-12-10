@@ -18,7 +18,12 @@ interface ResolvedAdUnitConfig {
 
 function resolveAdUnitConfig(rawValue: unknown, fallbackTestId: string): ResolvedAdUnitConfig {
   const candidate = typeof rawValue === 'string' ? rawValue.trim() : '';
-  if (candidate && ADMOB_UNIT_ID_PATTERN.test(candidate) && candidate !== fallbackTestId) {
+  if (
+    candidate &&
+    ADMOB_UNIT_ID_PATTERN.test(candidate) &&
+    candidate !== fallbackTestId &&
+    !candidate.startsWith('ca-app-pub-3940256099942544/')
+  ) {
     return {
       adId: candidate,
       isTesting: false,
@@ -503,8 +508,8 @@ class AdMobService {
         initializeForTesting: usingTestMode,
       });
       this.log('MobileAds SDK initialized', {
-        interstitialSource: INTERSTITIAL_UNIT_CONFIG.configuredFromEnv ? 'env_secret' : 'test_fallback',
-        rewardedSource: REWARDED_UNIT_CONFIG.configuredFromEnv ? 'env_secret' : 'test_fallback',
+        interstitialSource: INTERSTITIAL_UNIT_CONFIG.configuredFromEnv ? 'production_env' : 'test_fallback',
+        rewardedSource: REWARDED_UNIT_CONFIG.configuredFromEnv ? 'production_env' : 'test_fallback',
       });
       this.updateState({ initialized: true });
     }

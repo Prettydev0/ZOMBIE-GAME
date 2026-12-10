@@ -41,19 +41,22 @@ jobs:
             const interstitial = (process.env.VITE_ADMOB_INTERSTITIAL_ID || "").trim();
             const rewarded = (process.env.VITE_ADMOB_REWARDED_ID || "").trim();
 
-            function diagnose(name, val, expectedSep, testVal) {
+            function diagnose(name, val, expectedSep) {
               if (!val) return `${name}: missing or empty.`;
+              if ((val.startsWith("\"") && val.endsWith("\"")) || (val.startsWith("'") && val.endsWith("'"))) {
+                return `${name}: remove surrounding quotation marks.`;
+              }
               if (!val.startsWith("ca-app-pub-")) return `${name}: missing required "ca-app-pub-" prefix.`;
               const re = expectedSep === "~" ? /^ca-app-pub-\d{16}~\d{10}$/ : /^ca-app-pub-\d{16}\/\d{10}$/;
               if (!re.test(val)) return `${name}: invalid format (expected ca-app-pub-XXXXXXXXXXXXXXXX${expectedSep}XXXXXXXXXX).`;
-              if (val === testVal || val.includes("3940256099942544")) return `${name}: still set to a Google test ID.`;
+              if (val.includes("3940256099942544")) return `${name}: still set to an official Google test ID.`;
               return null;
             }
 
             const errors = [
-              diagnose("GitHub Secret APP_ID", appId, "~", "ca-app-pub-3940256099942544~3347511713"),
-              diagnose("GitHub Variable VITE_ADMOB_INTERSTITIAL_ID", interstitial, "/", "ca-app-pub-3940256099942544/1033173712"),
-              diagnose("GitHub Variable VITE_ADMOB_REWARDED_ID", rewarded, "/", "ca-app-pub-3940256099942544/5224354917"),
+              diagnose("GitHub Secret APP_ID", appId, "~"),
+              diagnose("GitHub Variable VITE_ADMOB_INTERSTITIAL_ID", interstitial, "/"),
+              diagnose("GitHub Variable VITE_ADMOB_REWARDED_ID", rewarded, "/"),
             ].filter(Boolean);
 
             if (errors.length > 0) {
@@ -161,10 +164,15 @@ jobs:
               [aapt2, "dump", "resources", apk],
               text=True,
           )
-          admob_res_match = re.search(r"string/admob_app_id[\s\S]{0,240}", resources_dump)
+          admob_res_match = re.search(
+              r"(?:resource\s+(0x[0-9a-fA-F]+)\s+)?string/admob_app_id[\s\S]*?(?=\n\s*resource\s+0x|\Z)",
+              resources_dump,
+          )
+          admob_res_id = admob_res_match.group(1) if admob_res_match else None
           admob_res_block = admob_res_match.group(0) if admob_res_match else ""
           has_real_app_id = app_id in admob_res_block
           has_test_app_id = "3940256099942544" in admob_res_block
+          manifest_links_res_id = (admob_res_id in manifest_tree) if admob_res_id else True
 
           with zipfile.ZipFile(apk) as zf:
               js_bundle = "\n".join(
@@ -179,6 +187,7 @@ jobs:
 
           checks = {
               "has_manifest_app_id_meta": has_manifest_app_id_meta,
+              "manifest_links_admob_res": manifest_links_res_id,
               "has_real_app_id": has_real_app_id,
               "has_no_test_app_id": not has_test_app_id,
               "has_real_interstitial": has_real_interstitial,
