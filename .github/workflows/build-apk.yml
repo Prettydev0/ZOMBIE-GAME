@@ -40,25 +40,32 @@ jobs:
             const appId = (process.env.APP_ID || "").trim();
             const interstitial = (process.env.VITE_ADMOB_INTERSTITIAL_ID || "").trim();
             const rewarded = (process.env.VITE_ADMOB_REWARDED_ID || "").trim();
-            const errors = [];
-            if (!/^ca-app-pub-\d{16}~\d{10}$/.test(appId) || appId === "ca-app-pub-3940256099942544~3347511713") {
-              errors.push("GitHub Secret APP_ID is missing, invalid format, or still set to a Google test App ID.");
+
+            function diagnose(name, val, expectedSep, testVal) {
+              if (!val) return `${name}: missing or empty.`;
+              if (!val.startsWith("ca-app-pub-")) return `${name}: missing required "ca-app-pub-" prefix.`;
+              const re = expectedSep === "~" ? /^ca-app-pub-\d{16}~\d{10}$/ : /^ca-app-pub-\d{16}\/\d{10}$/;
+              if (!re.test(val)) return `${name}: invalid format (expected ca-app-pub-XXXXXXXXXXXXXXXX${expectedSep}XXXXXXXXXX).`;
+              if (val === testVal || val.includes("3940256099942544")) return `${name}: still set to a Google test ID.`;
+              return null;
             }
-            if (!/^ca-app-pub-\d{16}\/\d{10}$/.test(interstitial) || interstitial === "ca-app-pub-3940256099942544/1033173712") {
-              errors.push("GitHub Variable VITE_ADMOB_INTERSTITIAL_ID is missing, invalid format, or still set to a Google test Ad Unit ID.");
-            }
-            if (!/^ca-app-pub-\d{16}\/\d{10}$/.test(rewarded) || rewarded === "ca-app-pub-3940256099942544/5224354917") {
-              errors.push("GitHub Variable VITE_ADMOB_REWARDED_ID is missing, invalid format, or still set to a Google test Ad Unit ID.");
-            }
+
+            const errors = [
+              diagnose("GitHub Secret APP_ID", appId, "~", "ca-app-pub-3940256099942544~3347511713"),
+              diagnose("GitHub Variable VITE_ADMOB_INTERSTITIAL_ID", interstitial, "/", "ca-app-pub-3940256099942544/1033173712"),
+              diagnose("GitHub Variable VITE_ADMOB_REWARDED_ID", rewarded, "/", "ca-app-pub-3940256099942544/5224354917"),
+            ].filter(Boolean);
+
             if (errors.length > 0) {
               console.error(errors.join("\n"));
               process.exit(1);
             }
-            console.log("AdMob configuration check passed (App ID, Interstitial ID, Rewarded ID present and non-test).");
+            console.log("AdMob configuration check passed: APP_ID, VITE_ADMOB_INTERSTITIAL_ID, and VITE_ADMOB_REWARDED_ID are valid non-test IDs.");
           '
 
       - name: Build Game
         env:
+          REQUIRE_REAL_ADMOB: 'true'
           VITE_ADMOB_INTERSTITIAL_ID: ${{ vars.VITE_ADMOB_INTERSTITIAL_ID }}
           VITE_ADMOB_REWARDED_ID: ${{ vars.VITE_ADMOB_REWARDED_ID }}
         run: |
@@ -135,33 +142,54 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
           "$BUILD_TOOLS/aapt2" dump badging "$APK"
 
-          APK_PATH="$APK" AAPT2_BIN="$BUILD_TOOLS/aapt2" node -e '
-            const { execFileSync } = require("child_process");
-            const apk = process.env.APK_PATH;
-            const aapt2 = process.env.AAPT2_BIN;
-            const resourcesDump = execFileSync(aapt2, ["dump", "resources", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-            const hasRealAppId = resourcesDump.includes(process.env.APP_ID.trim());
-            const hasTestAppIdInResources = resourcesDump.includes("3940256099942544");
-            const jsBundle = execFileSync("python3", [
-              "-c",
-              "import zipfile, sys; z=zipfile.ZipFile(sys.argv[1]); print(\"\n\".join(z.read(n).decode(\"utf-8\", \"ignore\") for n in z.namelist() if n.startswith(\"assets/public/assets/\") and n.endswith(\".js\")))",
-              apk
-            ], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-            const hasRealInterstitial = jsBundle.includes(process.env.VITE_ADMOB_INTERSTITIAL_ID.trim());
-            const hasRealRewarded = jsBundle.includes(process.env.VITE_ADMOB_REWARDED_ID.trim());
-            const hasTestIdsInJs = jsBundle.includes("3940256099942544");
-            if (!hasRealAppId || hasTestAppIdInResources || !hasRealInterstitial || !hasRealRewarded || hasTestIdsInJs) {
-              console.error("APK AdMob verification failed:", {
-                hasRealAppId,
-                hasTestAppIdInResources,
-                hasRealInterstitial,
-                hasRealRewarded,
-                hasTestIdsInJs,
-              });
-              process.exit(1);
-            }
-            console.log("APK AdMob verification passed: real App ID, Interstitial ID, and Rewarded ID embedded with zero test IDs.");
-          '
+          APK_PATH="$APK" AAPT2_BIN="$BUILD_TOOLS/aapt2" python3 - << 'PYEOF'
+          import os, re, subprocess, sys, zipfile
+
+          apk = os.environ["APK_PATH"]
+          aapt2 = os.environ["AAPT2_BIN"]
+          app_id = os.environ["APP_ID"].strip()
+          interstitial = os.environ["VITE_ADMOB_INTERSTITIAL_ID"].strip()
+          rewarded = os.environ["VITE_ADMOB_REWARDED_ID"].strip()
+
+          manifest_tree = subprocess.check_output(
+              [aapt2, "dump", "xmltree", apk, "--file", "AndroidManifest.xml"],
+              text=True,
+          )
+          has_manifest_app_id_meta = "com.google.android.gms.ads.APPLICATION_ID" in manifest_tree
+
+          resources_dump = subprocess.check_output(
+              [aapt2, "dump", "resources", apk],
+              text=True,
+          )
+          admob_res_match = re.search(r"string/admob_app_id[\s\S]{0,240}", resources_dump)
+          admob_res_block = admob_res_match.group(0) if admob_res_match else ""
+          has_real_app_id = app_id in admob_res_block
+          has_test_app_id = "3940256099942544" in admob_res_block
+
+          with zipfile.ZipFile(apk) as zf:
+              js_bundle = "\n".join(
+                  zf.read(name).decode("utf-8", "ignore")
+                  for name in zf.namelist()
+                  if name.startswith("assets/public/assets/") and name.endswith(".js")
+              )
+
+          has_real_interstitial = interstitial in js_bundle
+          has_real_rewarded = rewarded in js_bundle
+          has_test_ids_in_js = "3940256099942544" in js_bundle
+
+          checks = {
+              "has_manifest_app_id_meta": has_manifest_app_id_meta,
+              "has_real_app_id": has_real_app_id,
+              "has_no_test_app_id": not has_test_app_id,
+              "has_real_interstitial": has_real_interstitial,
+              "has_real_rewarded": has_real_rewarded,
+              "has_no_test_ids_in_js": not has_test_ids_in_js,
+          }
+          if not all(checks.values()):
+              print("APK AdMob verification failed:", checks, file=sys.stderr)
+              sys.exit(1)
+          print("APK AdMob verification passed:", checks)
+          PYEOF
 
       - name: Prepare APK
         run: |

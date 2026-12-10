@@ -38,6 +38,12 @@ export default defineConfig(({ mode }) => {
   const interstitialIsProd = isLiveAdUnitId(interstitialAdUnitId, TEST_INTERSTITIAL_ID);
   const rewardedIsProd = isLiveAdUnitId(rewardedAdUnitId, TEST_REWARDED_ID);
 
+  if (process.env.REQUIRE_REAL_ADMOB === 'true' && (!interstitialIsProd || !rewardedIsProd)) {
+    throw new Error(
+      `Production AdMob build requires valid non-test VITE_ADMOB_INTERSTITIAL_ID (${interstitialIsProd ? 'ok' : 'invalid/missing'}) and VITE_ADMOB_REWARDED_ID (${rewardedIsProd ? 'ok' : 'invalid/missing'}).`,
+    );
+  }
+
   return {
     plugins: [react(), tailwindcss()],
     define: {
