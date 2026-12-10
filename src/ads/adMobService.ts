@@ -8,12 +8,53 @@ import {
   type AdmobConsentInfo,
 } from '@capacitor-community/admob';
 
-/**
- * Google Official Android Test Ad Unit IDs ONLY.
- * Do NOT replace with live IDs until release approval and Play Console audience setup.
- */
-const ANDROID_TEST_INTERSTITIAL_ID = 'ca-app-pub-3940256099942544/1033173712';
-const ANDROID_TEST_REWARDED_ID = 'ca-app-pub-3940256099942544/5224354917';
+const ADMOB_UNIT_ID_PATTERN = /^ca-app-pub-\d{16}\/\d{10}$/;
+
+interface ResolvedAdUnitConfig {
+  adId: string;
+  isTesting: boolean;
+  configuredFromEnv: boolean;
+}
+
+function resolveAdUnitConfig(rawValue: unknown, fallbackTestId: string): ResolvedAdUnitConfig {
+  const candidate = typeof rawValue === 'string' ? rawValue.trim() : '';
+  if (candidate && ADMOB_UNIT_ID_PATTERN.test(candidate) && candidate !== fallbackTestId) {
+    return {
+      adId: candidate,
+      isTesting: false,
+      configuredFromEnv: true,
+    };
+  }
+  return {
+    adId: fallbackTestId,
+    isTesting: true,
+    configuredFromEnv: false,
+  };
+}
+
+const INTERSTITIAL_UNIT_CONFIG: ResolvedAdUnitConfig =
+  typeof __ADMOB_INTERSTITIAL_IS_PROD__ !== 'undefined' && __ADMOB_INTERSTITIAL_IS_PROD__
+    ? {
+        adId: __ADMOB_INTERSTITIAL_ID__,
+        isTesting: false,
+        configuredFromEnv: true,
+      }
+    : resolveAdUnitConfig(
+        import.meta.env.VITE_ADMOB_INTERSTITIAL_ID,
+        'ca-app-pub-3940256099942544/1033173712',
+      );
+
+const REWARDED_UNIT_CONFIG: ResolvedAdUnitConfig =
+  typeof __ADMOB_REWARDED_IS_PROD__ !== 'undefined' && __ADMOB_REWARDED_IS_PROD__
+    ? {
+        adId: __ADMOB_REWARDED_ID__,
+        isTesting: false,
+        configuredFromEnv: true,
+      }
+    : resolveAdUnitConfig(
+        import.meta.env.VITE_ADMOB_REWARDED_ID,
+        'ca-app-pub-3940256099942544/5224354917',
+      );
 
 const INTERSTITIAL_MIN_SESSION_MS = 60_000;
 const INTERSTITIAL_COOLDOWN_MS = 120_000;
@@ -22,6 +63,7 @@ const INTERSTITIAL_ON_DEMAND_WAIT_MS = 2_400;
 const INIT_IN_FLIGHT_WAIT_MS = 800;
 const REWARDED_PREPARE_WAIT_MS = 6_500;
 const AD_EXPIRATION_MS = 50 * 60_000;
+const INTERSTITIAL_PERIODIC_PRELOAD_MS = 17 * 60_000; // 15-20 minute periodic preload cadence
 const AD_SHOW_FAILSAFE_TIMEOUT_MS = 90_000;
 const POST_REWARDED_COUNTDOWN_SEC = 3;
 
@@ -31,6 +73,7 @@ const PLACEMENT_COOLDOWN_MS: Record<RewardedPlacementKind, number> = {
   bonus_coins: 150_000,
   weapon_bonus: 180_000,
   supply_drop: 180_000,
+  spin_wheel: 0,
 };
 
 export type InterstitialTransitionReason =
@@ -44,7 +87,8 @@ export type RewardedPlacementKind =
   | 'health_boost'
   | 'bonus_coins'
   | 'weapon_bonus'
-  | 'supply_drop';
+  | 'supply_drop'
+  | 'spin_wheel';
 
 export type AdOverlayPhase =
   | 'none'
@@ -124,11 +168,14 @@ class AdMobService {
     bonus_coins: 0,
     weapon_bonus: 0,
     supply_drop: 0,
+    spin_wheel: 0,
   };
 
   private preloadInterstitialPromise: Promise<boolean> | null = null;
   private preloadRewardedPromise: Promise<boolean> | null = null;
   private preloadRetryTimer: number | null = null;
+  private periodicPreloadTimer: number | null = null;
+  private visibilityListenerBound = false;
   private retryAttemptCount = 0;
   private networkOnline = true;
   private noticeSeq = 1;
@@ -170,6 +217,7 @@ class AdMobService {
       bonus_coins: 0,
       weapon_bonus: 0,
       supply_drop: 0,
+      spin_wheel: 0,
     },
     lastAdNotice: null,
   };
@@ -214,6 +262,7 @@ class AdMobService {
       bonus_coins: this.getPlacementCooldownSec('bonus_coins'),
       weapon_bonus: this.getPlacementCooldownSec('weapon_bonus'),
       supply_drop: this.getPlacementCooldownSec('supply_drop'),
+      spin_wheel: this.getPlacementCooldownSec('spin_wheel'),
     };
   }
 
@@ -286,6 +335,7 @@ class AdMobService {
 
     if (!online) {
       this.warn('Network went offline — pausing ad preloads');
+      this.stopPeriodicInterstitialPreload();
       if (this.preloadRetryTimer !== null && typeof window !== 'undefined') {
         window.clearTimeout(this.preloadRetryTimer);
         this.preloadRetryTimer = null;
@@ -300,6 +350,7 @@ class AdMobService {
         void this.initialize();
       } else if (this.state.canRequestAds) {
         this.refreshExpiredFlags();
+        this.startPeriodicInterstitialPreload();
         if (!this.state.interstitialReady) void this.preloadInterstitial();
         if (!this.state.rewardedReady) void this.preloadRewarded();
       }
@@ -312,8 +363,55 @@ class AdMobService {
     if (!this.state.initialized) {
       void this.initialize();
     } else if (this.state.canRequestAds) {
+      this.startPeriodicInterstitialPreload();
       if (!this.state.interstitialReady) void this.preloadInterstitial();
       if (!this.state.rewardedReady) void this.preloadRewarded();
+    }
+  }
+
+  private startPeriodicInterstitialPreload(): void {
+    if (
+      !this.state.isNativeAndroid ||
+      !this.networkOnline ||
+      typeof window === 'undefined' ||
+      typeof document === 'undefined'
+    ) {
+      return;
+    }
+    if (!this.visibilityListenerBound) {
+      this.visibilityListenerBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          this.stopPeriodicInterstitialPreload();
+        } else if (this.networkOnline && this.state.initialized && this.state.canRequestAds) {
+          this.startPeriodicInterstitialPreload();
+        }
+      });
+    }
+    if (document.hidden || this.periodicPreloadTimer !== null) return;
+
+    this.periodicPreloadTimer = window.setInterval(() => {
+      if (
+        !this.networkOnline ||
+        document.hidden ||
+        this.state.adShowing ||
+        !this.state.initialized ||
+        !this.state.canRequestAds
+      ) {
+        return;
+      }
+      this.refreshExpiredFlags();
+      if (!this.state.interstitialReady && !this.state.interstitialLoading) {
+        this.log('Periodic 17m background interstitial preload check');
+        void this.preloadInterstitial();
+      }
+    }, INTERSTITIAL_PERIODIC_PRELOAD_MS);
+  }
+
+  private stopPeriodicInterstitialPreload(): void {
+    if (this.periodicPreloadTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.periodicPreloadTimer);
+      this.periodicPreloadTimer = null;
     }
   }
 
@@ -400,13 +498,18 @@ class AdMobService {
     if (!this.state.initialized) {
       // Allow UI layout frame to settle so AdMob.java's bannerExecutor.awaitViewGroup finds WebView parent cleanly
       await sleep(250);
+      const usingTestMode = INTERSTITIAL_UNIT_CONFIG.isTesting && REWARDED_UNIT_CONFIG.isTesting;
       await AdMob.initialize({
-        initializeForTesting: true,
+        initializeForTesting: usingTestMode,
       });
-      this.log('MobileAds SDK initialized (test mode)');
+      this.log('MobileAds SDK initialized', {
+        interstitialSource: INTERSTITIAL_UNIT_CONFIG.configuredFromEnv ? 'env_secret' : 'test_fallback',
+        rewardedSource: REWARDED_UNIT_CONFIG.configuredFromEnv ? 'env_secret' : 'test_fallback',
+      });
       this.updateState({ initialized: true });
     }
 
+    this.startPeriodicInterstitialPreload();
     void this.preloadInterstitial();
     void this.preloadRewarded();
   }
@@ -618,8 +721,8 @@ class AdMobService {
     this.preloadInterstitialPromise = (async () => {
       try {
         await AdMob.prepareInterstitial({
-          adId: ANDROID_TEST_INTERSTITIAL_ID,
-          isTesting: true,
+          adId: INTERSTITIAL_UNIT_CONFIG.adId,
+          isTesting: INTERSTITIAL_UNIT_CONFIG.isTesting,
           immersiveMode: true,
         });
         this.interstitialLoadedAt = Date.now();
@@ -662,8 +765,8 @@ class AdMobService {
     this.preloadRewardedPromise = (async () => {
       try {
         await AdMob.prepareRewardVideoAd({
-          adId: ANDROID_TEST_REWARDED_ID,
-          isTesting: true,
+          adId: REWARDED_UNIT_CONFIG.adId,
+          isTesting: REWARDED_UNIT_CONFIG.isTesting,
           immersiveMode: true,
         });
         this.rewardedLoadedAt = Date.now();

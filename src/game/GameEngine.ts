@@ -53,6 +53,23 @@ import {
   triggerZombieAttackAnimation,
   updateHumanoidEyeGlow,
 } from './models';
+import {
+  PET_FOOD_MAP,
+  PETS,
+  SPIN_WHEEL_SEGMENTS,
+  computeExpectedPlayerMaxHp,
+  computePetBonuses,
+  createInitialPetsState,
+  getPetXpToNext,
+  sanitizePetsState,
+} from './pets';
+import {
+  PetModel3D,
+  animatePetModel3D,
+  createCashDropMesh,
+  createPetModel3D,
+  disposeObject3D,
+} from './petModels3D';
 import { clearSavedGame, loadSavedGame, saveGameSafe } from './saveSystem';
 import {
   CustomHudLayout,
@@ -95,6 +112,12 @@ import {
   WorldEventBannerInfo,
   WorldEventId,
   ZoneId,
+  ActivePetHudInfo,
+  PendingCashDrop,
+  PetFoodId,
+  PetId,
+  PetsHudState,
+  SpinWheelClaimResult,
 } from './types';
 import {
   WEATHER_DEFS,
@@ -373,6 +396,29 @@ export class GameEngine {
   private drops: DropEntity[] = [];
   private particles: Particle[] = [];
   private spawnTimers: number[] = [];
+
+  // Pet companion & Cash Drop Spin Wheel state
+  private petModel3D: PetModel3D | null = null;
+  private petModelId: PetId | null = null;
+  private petX = 1.6;
+  private petZ = 4.6;
+  private petYaw = 0;
+  private petAttackCooldown = 0;
+  private petHealAccum = 0;
+  private cashDrops: {
+    id: string;
+    source: string;
+    x: number;
+    y: number;
+    z: number;
+    vy: number;
+    spin: number;
+    life: number;
+    mesh: THREE.Group;
+  }[] = [];
+  private pendingCashDrop: PendingCashDrop | null = null;
+  private cashDropSeq = 1;
+  private killsSinceLastCashDrop = 0;
 
   private raidCooldown = 65;
   private raidActive = false;
@@ -672,12 +718,14 @@ export class GameEngine {
     }
 
     this.save = initialSave;
+    this.save.pets = sanitizePetsState(this.save.pets);
     this.refreshSettingsCache();
     audioEngine.updateSettings(this.save.audio);
     audioEngine.setScreenMode(this.screen);
     this.applyGraphicsSettings();
     this.syncPlayerGearVisuals();
     this.loadZone(this.save.currentZone);
+    this.syncPetCompanionModel(true);
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -773,9 +821,12 @@ export class GameEngine {
     this.bikeWorldX = 21.5;
     this.bikeWorldZ = -24.5;
     this.bikeWorldYaw = Math.PI * 0.85;
+    this.pendingCashDrop = null;
+    this.killsSinceLastCashDrop = 0;
     this.weaponDrawn = false;
     this.syncPlayerGearVisuals();
     this.loadZone('overworld');
+    this.syncPetCompanionModel(true);
     this.screen = 'playing';
     audioEngine.setScreenMode('playing');
 
@@ -812,9 +863,12 @@ export class GameEngine {
     this.isMountedBike = false;
     this.comboCount = 0;
     this.comboTimer = 0;
+    this.pendingCashDrop = null;
+    this.save.pets = sanitizePetsState(this.save.pets);
     this.weaponDrawn = this.save.inventory.equippedWeapon !== 'pistol';
     this.syncPlayerGearVisuals();
     this.loadZone(this.save.currentZone);
+    this.syncPetCompanionModel(true);
     this.screen = 'playing';
     audioEngine.setScreenMode('playing');
 
@@ -1698,8 +1752,7 @@ export class GameEngine {
     }
     this.save.baseUpgrades[key] = curLv + 1;
 
-    const hpBonuses = [0, 25, 60, 110];
-    this.save.playerMaxHp = 120 + hpBonuses[this.save.baseUpgrades.walls] + Math.min(280, Math.floor(this.save.playerLevel / 4));
+    this.recalculatePlayerMaxHp(true);
     this.save.playerHp = Math.min(this.save.playerMaxHp, this.save.playerHp + 35);
 
     this.advanceQuestObjective('upgrade_base', 1);
@@ -2249,6 +2302,11 @@ export class GameEngine {
       d.active = false;
       d.mesh.visible = false;
     });
+    for (const cd of this.cashDrops) {
+      this.scene.remove(cd.mesh);
+      disposeObject3D(cd.mesh);
+    }
+    this.cashDrops = [];
 
     if (this.marcusModel) {
       this.scene.remove(this.marcusModel.root);
@@ -2339,6 +2397,7 @@ export class GameEngine {
     }
 
     this.syncAlliesInScene();
+    this.syncPetCompanionModel(false);
     this.syncTorchStates();
 
     // Unique Early-Game Mini-Boss Encounter (The Scrapyard Enforcer in East Road Ruins)
@@ -3349,8 +3408,17 @@ export class GameEngine {
 
   private grantXp(rawAmount: number): void {
     const shelterBonus = 1 + this.save.baseUpgrades.shelter * 0.15;
-    const gain = Math.round(rawAmount * shelterBonus);
+    const petCtx = this.getEquippedPetContext();
+    const petXpBoost =
+      petCtx.def?.xpBonusPct && petCtx.owned && !petCtx.owned.resting
+        ? 1 + (petCtx.def.xpBonusPct / 100) * petCtx.bonuses.careMultiplier
+        : 1;
+    const gain = Math.round(rawAmount * shelterBonus * petXpBoost);
     this.save.playerXp += gain;
+
+    if (petCtx.owned && petCtx.def) {
+      this.grantEquippedPetXp(Math.max(4, Math.round(gain * 0.32)));
+    }
 
     let leveledUp = false;
     let newlyCrossedMilestone = 0;
@@ -3376,6 +3444,7 @@ export class GameEngine {
     }
 
     if (leveledUp) {
+      this.recalculatePlayerMaxHp(true);
       this.advanceQuestObjective('reach_level', this.save.playerLevel, undefined, true);
       this.playerModel.victoryTimer = 0.8;
       this.spawnBurst(this.px, 1.4, this.pz, 0xfbbf24, 16);
@@ -3680,9 +3749,11 @@ export class GameEngine {
     this.updateEnemySpecialHazards(simDt);
     this.updateDyingEnemies(simDt);
     this.updateAllies(simDt);
+    this.updatePetCompanion(simDt);
     this.updateTurret(simDt);
     this.updateProjectiles(simDt);
     this.updateDrops(simDt);
+    this.updateCashDrops(simDt);
     this.updateParticles(simDt);
     this.updateDamagePopups(simDt);
     this.updateSpawnersAndRaids(simDt);
@@ -4097,10 +4168,14 @@ export class GameEngine {
       this.playerModel.collectTimer = 0.35;
       audioEngine.playWeaponFire(w.id, w.category);
 
+      const petBonus = this.getEquippedPetContext().bonuses;
+      const meleeBonusDmg = Math.round(petBonus.damageBonus * 0.75);
       for (const e of this.enemies) {
         const dist = Math.hypot(e.x - this.px, e.z - this.pz);
         if (dist <= w.range + 0.8) {
-          this.damageEnemy(e, Math.round(w.damage * dmgMult), true);
+          const isLuckCrit = Math.random() * 100 < petBonus.luckBonus * 0.42;
+          const totalMelee = Math.round((w.damage * dmgMult + meleeBonusDmg) * (isLuckCrit ? 1.45 : 1));
+          this.damageEnemy(e, totalMelee, true);
         }
       }
       if (w.isPickaxe && this.world) {
@@ -4169,7 +4244,10 @@ export class GameEngine {
         ? 'launcher'
         : 'pistol';
 
-    const effDmg = Math.round(w.damage * dmgMult * modProf.dmgMult);
+    const petCtx = this.getEquippedPetContext();
+    const petDamagePerShot = Math.round((petCtx.bonuses.damageBonus * 0.7) / Math.max(1, w.pellets));
+    const isLuckCrit = Math.random() * 100 < petCtx.bonuses.luckBonus * 0.36;
+    const effDmg = Math.round((w.damage * dmgMult * modProf.dmgMult + petDamagePerShot) * (isLuckCrit ? 1.45 : 1));
     const effSpread = w.spread * modProf.spreadMult;
     const kb = w.category === 'shotgun' || w.category === 'launcher' ? 1.15 : 0.2;
 
@@ -4926,6 +5004,530 @@ export class GameEngine {
     }
   }
 
+  // =========================================================================
+  // PET COMPANION SYSTEM (Shop, Care, Leveling, 3D Follow & Combat Support)
+  // =========================================================================
+
+  private ensurePetsState() {
+    if (!this.save.pets) {
+      this.save.pets = createInitialPetsState();
+    }
+    return this.save.pets;
+  }
+
+  private getEquippedPetContext() {
+    const pets = this.ensurePetsState();
+    const owned = pets.equippedPetId
+      ? pets.ownedPets.find((p) => p.id === pets.equippedPetId) ?? null
+      : null;
+    const def = owned ? PETS[owned.id] ?? null : null;
+    const bonuses = computePetBonuses(def, owned);
+    return { pets, owned, def, bonuses };
+  }
+
+  private recalculatePlayerMaxHp(healDelta = false): void {
+    const prevMax = this.save.playerMaxHp;
+    const { bonuses } = this.getEquippedPetContext();
+    const nextMax = computeExpectedPlayerMaxHp(
+      this.save.playerLevel,
+      this.save.baseUpgrades.walls,
+      bonuses.hpBonus,
+    );
+    this.save.playerMaxHp = nextMax;
+    if (healDelta && nextMax > prevMax) {
+      this.save.playerHp = Math.min(nextMax, this.save.playerHp + (nextMax - prevMax));
+    } else {
+      this.save.playerHp = Math.min(nextMax, this.save.playerHp);
+    }
+  }
+
+  private grantEquippedPetXp(amount: number): void {
+    const { owned, def } = this.getEquippedPetContext();
+    if (!owned || !def || owned.resting) return;
+    owned.xp += amount;
+    let leveled = false;
+    while (owned.xp >= getPetXpToNext(owned.level)) {
+      owned.xp -= getPetXpToNext(owned.level);
+      owned.level += 1;
+      leveled = true;
+    }
+    if (leveled) {
+      this.recalculatePlayerMaxHp(true);
+      this.spawnBurst(this.petX, 0.9, this.petZ, 0xfbbf24, 14);
+      audioEngine.playLevelUp();
+      this.notify(`${def.name} leveled up to Lv ${owned.level}!`, 'emerald');
+    }
+  }
+
+  private syncPetCompanionModel(forceRebuild = false): void {
+    const { owned, def } = this.getEquippedPetContext();
+    if (!owned || !def) {
+      if (this.petModel3D) {
+        this.scene.remove(this.petModel3D.root);
+        disposeObject3D(this.petModel3D.root);
+        this.petModel3D = null;
+        this.petModelId = null;
+      }
+      this.recalculatePlayerMaxHp(false);
+      return;
+    }
+
+    if (!this.petModel3D || this.petModelId !== def.id || forceRebuild) {
+      if (this.petModel3D) {
+        this.scene.remove(this.petModel3D.root);
+        disposeObject3D(this.petModel3D.root);
+      }
+      this.petModel3D = createPetModel3D(def, this.textures);
+      this.petModelId = def.id;
+      this.petX = this.px + 1.45;
+      this.petZ = this.pz + 1.35;
+      this.petYaw = this.pyaw;
+      this.petModel3D.root.position.set(this.petX, 0, this.petZ);
+      this.petModel3D.root.rotation.y = this.petYaw;
+      this.scene.add(this.petModel3D.root);
+    }
+    this.recalculatePlayerMaxHp(false);
+  }
+
+  public buyPet(petId: PetId): boolean {
+    audioEngine.unlock();
+    const def = PETS[petId];
+    if (!def) return false;
+    const pets = this.ensurePetsState();
+    if (pets.ownedPets.some((p) => p.id === petId)) {
+      this.notify(`${def.name} is already in your Pet Roster.`, 'blue');
+      return false;
+    }
+    if (this.save.playerLevel < def.requiredLevel) {
+      this.notify(`Requires Hunter Level ${def.requiredLevel} to adopt ${def.name}.`, 'red');
+      return false;
+    }
+    const discount = this.save.baseUpgrades.shop >= 3 ? 0.85 : 1.0;
+    const cost = Math.round(def.price * discount);
+    if (this.save.coins < cost) {
+      this.notify(`Need ${cost.toLocaleString()} Coins to adopt ${def.name}.`, 'red');
+      return false;
+    }
+    this.save.coins -= cost;
+    pets.ownedPets.push({
+      id: petId,
+      level: 1,
+      xp: 0,
+      hunger: 100,
+      energy: 100,
+      resting: false,
+    });
+    pets.equippedPetId = petId;
+    this.syncPetCompanionModel(true);
+    this.recalculatePlayerMaxHp(true);
+    audioEngine.playLevelUp();
+    this.notify(`Adopted & Equipped ${def.name} (${def.title})!`, 'emerald');
+    saveGameSafe(this.save);
+    this.emitHud();
+    return true;
+  }
+
+  public equipPet(petId: PetId | null): void {
+    audioEngine.unlock();
+    const pets = this.ensurePetsState();
+    if (petId === null) {
+      pets.equippedPetId = null;
+      this.syncPetCompanionModel(false);
+      audioEngine.playUiClick();
+      this.notify('Companion returned to Survival Base kennel.', 'blue');
+      saveGameSafe(this.save);
+      this.emitHud();
+      return;
+    }
+    const target = pets.ownedPets.find((p) => p.id === petId);
+    if (!target) return;
+    pets.equippedPetId = petId;
+    this.syncPetCompanionModel(true);
+    this.recalculatePlayerMaxHp(false);
+    audioEngine.playUiClick();
+    const def = PETS[petId];
+    this.notify(`Equipped ${def?.name ?? petId}!`, 'emerald');
+    saveGameSafe(this.save);
+    this.emitHud();
+  }
+
+  public buyPetFood(foodId: PetFoodId, qty = 1): boolean {
+    audioEngine.unlock();
+    const foodDef = PET_FOOD_MAP[foodId];
+    if (!foodDef || qty <= 0) return false;
+    const pets = this.ensurePetsState();
+    const discount = this.save.baseUpgrades.shop >= 3 ? 0.85 : 1.0;
+    const cost = Math.round(foodDef.price * discount * qty);
+    if (this.save.coins < cost) {
+      this.notify(`Need ${cost.toLocaleString()} Coins for ${foodDef.name}.`, 'red');
+      return false;
+    }
+    this.save.coins -= cost;
+    pets.petFood[foodId] = (pets.petFood[foodId] ?? 0) + qty;
+    audioEngine.playUiClick();
+    this.notify(`Purchased +${qty} ${foodDef.name}!`, 'amber');
+    saveGameSafe(this.save);
+    this.emitHud();
+    return true;
+  }
+
+  public feedPet(petId: PetId, foodId: PetFoodId): boolean {
+    audioEngine.unlock();
+    const pets = this.ensurePetsState();
+    const pet = pets.ownedPets.find((p) => p.id === petId);
+    const foodDef = PET_FOOD_MAP[foodId];
+    if (!pet || !foodDef) return false;
+    if ((pets.petFood[foodId] ?? 0) <= 0) {
+      this.notify(`Out of ${foodDef.name}! Buy more in PET SHOP.`, 'red');
+      return false;
+    }
+    pets.petFood[foodId] -= 1;
+    pet.hunger = Math.min(100, Math.round(pet.hunger + foodDef.hungerRestore));
+    pet.energy = Math.min(100, Math.round(pet.energy + foodDef.energyRestore));
+    if (pet.resting && pet.energy >= 95 && pet.hunger >= 80) {
+      pet.resting = false;
+    }
+    this.recalculatePlayerMaxHp(false);
+    if (pets.equippedPetId === petId) {
+      this.spawnBurst(this.petX, 0.8, this.petZ, 0x4ade80, 12);
+    }
+    audioEngine.playChestOpen();
+    const def = PETS[petId];
+    this.notify(
+      `Fed ${def?.name ?? 'Pet'} (${foodDef.name}) · Hunger ${Math.round(pet.hunger)}% · Energy ${Math.round(pet.energy)}%`,
+      'emerald',
+    );
+    saveGameSafe(this.save);
+    this.emitHud();
+    return true;
+  }
+
+  public togglePetRest(petId: PetId): void {
+    audioEngine.unlock();
+    const pets = this.ensurePetsState();
+    const pet = pets.ownedPets.find((p) => p.id === petId);
+    if (!pet) return;
+    pet.resting = !pet.resting;
+    this.recalculatePlayerMaxHp(false);
+    audioEngine.playUiClick();
+    const def = PETS[petId];
+    this.notify(
+      pet.resting
+        ? `${def?.name ?? 'Pet'} is resting and recovering Energy safely.`
+        : `${def?.name ?? 'Pet'} is back in active combat stance!`,
+      'blue',
+    );
+    saveGameSafe(this.save);
+    this.emitHud();
+  }
+
+  private updatePetCompanion(dt: number): void {
+    const pets = this.ensurePetsState();
+    const inBase = this.save.currentZone === 'overworld' && Math.hypot(this.px, this.pz) < 12;
+
+    // Gentle passive energy recovery for all owned pets resting or while player stays in Base
+    for (const op of pets.ownedPets) {
+      const isActiveEquipped = op.id === pets.equippedPetId;
+      if (op.resting || !isActiveEquipped) {
+        const recoverRate = inBase ? 11.5 : 5.8;
+        op.energy = Math.min(100, op.energy + recoverRate * dt);
+        if (op.resting && inBase && op.hunger < 30) {
+          op.hunger = Math.min(30, op.hunger + 1.4 * dt);
+        }
+      }
+    }
+
+    const { owned, def, bonuses } = this.getEquippedPetContext();
+    if (!owned || !def) {
+      if (this.petModel3D) {
+        this.scene.remove(this.petModel3D.root);
+        disposeObject3D(this.petModel3D.root);
+        this.petModel3D = null;
+        this.petModelId = null;
+      }
+      return;
+    }
+
+    if (!this.petModel3D || this.petModelId !== def.id) {
+      this.syncPetCompanionModel(true);
+    }
+    if (!this.petModel3D) return;
+
+    this.petAttackCooldown = Math.max(0, this.petAttackCooldown - dt);
+
+    // Gentle Hunger & Energy drain while active (pets never die; minimum 0)
+    if (!owned.resting) {
+      const nearestThreat = this.findNearestEnemy(this.petX, this.petZ, def.attackRange + 2);
+      const energyDrain = nearestThreat ? 0.24 : 0.08;
+      owned.hunger = Math.max(0, owned.hunger - 0.16 * dt);
+      if (inBase) {
+        owned.energy = Math.min(100, owned.energy + 3.2 * dt);
+      } else {
+        owned.energy = Math.max(0, owned.energy - energyDrain * dt);
+      }
+    }
+
+    // Passive companion healing (e.g. Phoenix Ignis)
+    if (def.passiveHealPerSec && !owned.resting && this.save.playerHp < this.save.playerMaxHp) {
+      this.petHealAccum += def.passiveHealPerSec * bonuses.careMultiplier * dt;
+      if (this.petHealAccum >= 2) {
+        const healInt = Math.floor(this.petHealAccum);
+        this.petHealAccum -= healInt;
+        this.save.playerHp = Math.min(this.save.playerMaxHp, this.save.playerHp + healInt);
+      }
+    }
+
+    // Follow offset beside survivor
+    const goalX = this.px - Math.cos(this.pyaw) * 1.45 - Math.sin(this.pyaw) * 0.7;
+    const goalZ = this.pz + Math.sin(this.pyaw) * 1.45 - Math.cos(this.pyaw) * 0.7;
+    const distGoal = Math.hypot(goalX - this.petX, goalZ - this.petZ);
+
+    let moveSpeed = 0;
+    if (distGoal > 18) {
+      this.petX = goalX;
+      this.petZ = goalZ;
+    } else if (distGoal > 0.45) {
+      const ang = Math.atan2(goalX - this.petX, goalZ - this.petZ);
+      moveSpeed = distGoal > 6 ? 10.2 : 6.4;
+      this.petX += Math.sin(ang) * moveSpeed * dt;
+      this.petZ += Math.cos(ang) * moveSpeed * dt;
+      this.petYaw = this.lerpAngle(this.petYaw, ang, 1 - Math.exp(-10 * dt));
+    } else {
+      this.petYaw = this.lerpAngle(this.petYaw, this.pyaw, 1 - Math.exp(-6 * dt));
+    }
+
+    // Companion Combat Support
+    if (!owned.resting) {
+      const target = this.findNearestEnemy(this.petX, this.petZ, def.attackRange);
+      if (target) {
+        const aimAng = Math.atan2(target.x - this.petX, target.z - this.petZ);
+        this.petYaw = this.lerpAngle(this.petYaw, aimAng, 1 - Math.exp(-14 * dt));
+
+        if (this.petAttackCooldown <= 0) {
+          this.petAttackCooldown = def.attackCooldown;
+          this.petModel3D.attackAnimTimer = 0.28;
+          const projCol = parseInt(def.projectileHex.replace('#', ''), 16) || 0xfbbf24;
+
+          if (def.attackStyle === 'projectile') {
+            this.spawnProjectile(
+              true,
+              this.petX + Math.sin(aimAng) * 0.45,
+              0.85,
+              this.petZ + Math.cos(aimAng) * 0.45,
+              Math.sin(aimAng) * 42,
+              Math.cos(aimAng) * 42,
+              bonuses.combatAttackDamage,
+              0.7,
+              projCol,
+              'pistol',
+              def.slowTargetSec ? 'cryo' : 'standard',
+              0.3,
+            );
+          } else {
+            this.damageEnemy(
+              target,
+              bonuses.combatAttackDamage,
+              bonuses.combatAttackDamage >= 90,
+              def.slowTargetSec ? 'cryo' : 'standard',
+              0.35,
+            );
+            this.spawnBurst(target.x, 0.9, target.z, projCol, 6);
+          }
+          if (def.slowTargetSec && target.hp > 0) {
+            target.chillTimer = Math.max(target.chillTimer ?? 0, def.slowTargetSec);
+          }
+          this.grantEquippedPetXp(4);
+        }
+      }
+    }
+
+    this.petModel3D.root.position.set(this.petX, 0, this.petZ);
+    this.petModel3D.root.rotation.y = this.petYaw;
+    animatePetModel3D(this.petModel3D, dt, moveSpeed);
+  }
+
+  // =========================================================================
+  // CASH DROP PICKUP & REWARDED SPIN WHEEL TOKEN SYSTEM
+  // =========================================================================
+
+  private spawnCashDrop(x: number, z: number, source: string): void {
+    if (this.cashDrops.length >= 2) return;
+    const mesh = createCashDropMesh(this.textures);
+    const id = `cash_${Date.now().toString(36)}_${this.cashDropSeq++}`;
+    mesh.position.set(x, 0.65, z);
+    this.scene.add(mesh);
+    this.cashDrops.push({
+      id,
+      source,
+      x,
+      y: 0.65,
+      z,
+      vy: 4.2,
+      spin: Math.random() * Math.PI * 2,
+      life: 55,
+      mesh,
+    });
+    this.spawnBurst(x, 1.0, z, 0xfacc15, 16);
+    this.notify('CASH DROP SPOTTED! Collect it to spin the Reward Wheel!', 'amber');
+  }
+
+  private updateCashDrops(dt: number): void {
+    for (let i = this.cashDrops.length - 1; i >= 0; i--) {
+      const cd = this.cashDrops[i];
+      cd.life -= dt;
+      if (cd.life <= 0) {
+        this.scene.remove(cd.mesh);
+        disposeObject3D(cd.mesh);
+        this.cashDrops.splice(i, 1);
+        continue;
+      }
+
+      if (cd.y > 0.12 || cd.vy > 0) {
+        cd.vy -= 14 * dt;
+        cd.y = Math.max(0.12, cd.y + cd.vy * dt);
+        if (cd.y <= 0.12) cd.vy = 0;
+      }
+
+      cd.spin += dt * 2.4;
+      const dist = Math.hypot(this.px - cd.x, this.pz - cd.z);
+      if (dist <= 3.1) {
+        const pull = 10.5 * dt;
+        const ang = Math.atan2(this.px - cd.x, this.pz - cd.z);
+        cd.x += Math.sin(ang) * pull;
+        cd.z += Math.cos(ang) * pull;
+      }
+
+      if (dist <= 1.2) {
+        this.scene.remove(cd.mesh);
+        disposeObject3D(cd.mesh);
+        this.cashDrops.splice(i, 1);
+
+        this.pendingCashDrop = {
+          dropId: cd.id,
+          source: cd.source,
+          createdAt: Date.now(),
+          unlockedByAd: false,
+          claimed: false,
+        };
+        this.clearHeldInputs();
+        this.screen = 'paused';
+        audioEngine.setScreenMode('paused');
+        audioEngine.playChestOpen();
+        saveGameSafe(this.save);
+        this.emitHud();
+        return;
+      }
+
+      cd.mesh.position.set(cd.x, cd.y + Math.sin(cd.spin * 1.5) * 0.08, cd.z);
+      cd.mesh.rotation.y = cd.spin;
+    }
+  }
+
+  public markCashDropAdUnlocked(dropId: string): boolean {
+    if (!this.pendingCashDrop || this.pendingCashDrop.dropId !== dropId || this.pendingCashDrop.claimed) {
+      return false;
+    }
+    this.pendingCashDrop = {
+      ...this.pendingCashDrop,
+      unlockedByAd: true,
+    };
+    this.emitHud();
+    return true;
+  }
+
+  public claimCashDropSpinReward(dropId: string, segmentId: string): SpinWheelClaimResult | null {
+    if (!this.pendingCashDrop || this.pendingCashDrop.dropId !== dropId) {
+      return null;
+    }
+    if (!this.pendingCashDrop.unlockedByAd || this.pendingCashDrop.claimed) {
+      return null;
+    }
+    if (!this.save.claimedSpinTokens) {
+      this.save.claimedSpinTokens = [];
+    }
+    if (this.save.claimedSpinTokens.includes(dropId)) {
+      return null;
+    }
+
+    const seg = SPIN_WHEEL_SEGMENTS.find((s) => s.id === segmentId) ?? SPIN_WHEEL_SEGMENTS[0];
+    this.save.claimedSpinTokens.push(dropId);
+    if (this.save.claimedSpinTokens.length > 60) {
+      this.save.claimedSpinTokens = this.save.claimedSpinTokens.slice(-60);
+    }
+    this.pendingCashDrop = {
+      ...this.pendingCashDrop,
+      claimed: true,
+    };
+
+    let summary = seg.description;
+    let unlockedWeaponId: string | undefined;
+    let unlockedWeaponName: string | undefined;
+
+    if (seg.rewardKind === 'coins') {
+      this.save.coins += seg.amount;
+      summary = `+${seg.amount.toLocaleString()} Coins added to your balance!`;
+    } else if (seg.rewardKind === 'supplies') {
+      this.save.inventory.ammoReserve += seg.amount;
+      this.save.inventory.medkits += seg.secondaryAmount ?? 2;
+      summary = `+${seg.amount} Ammo & +${seg.secondaryAmount ?? 2} Trauma Medkits secured!`;
+    } else if (seg.rewardKind === 'health_boost') {
+      this.save.playerHp = this.save.playerMaxHp;
+      this.save.inventory.adrenalineShots += seg.secondaryAmount ?? 2;
+      summary = `100% HP Restored & +${seg.secondaryAmount ?? 2} Adrenaline Injectors!`;
+    } else if (seg.rewardKind === 'pet_food') {
+      const pets = this.ensurePetsState();
+      pets.petFood.elixir_feast = (pets.petFood.elixir_feast ?? 0) + seg.amount;
+      pets.petFood.treat = (pets.petFood.treat ?? 0) + (seg.secondaryAmount ?? 2);
+      summary = `+${seg.amount} Mythic Feasts & +${seg.secondaryAmount ?? 2} Vitality Biscuits!`;
+    } else if (seg.rewardKind === 'crystals') {
+      this.save.inventory.resources.worldCrystals += seg.amount;
+      this.save.inventory.resources.bigCrystals += seg.secondaryAmount ?? 2;
+      summary = `+${seg.amount} World Crystals & +${seg.secondaryAmount ?? 2} Big Crystals!`;
+    } else if (seg.rewardKind === 'weapon_or_coins') {
+      const candidates = Object.values(WEAPONS).filter(
+        (w) =>
+          !w.isMelee &&
+          w.shopPrice > 0 &&
+          w.minPlayerLevel <= this.save.playerLevel + 40 &&
+          !this.save.inventory.ownedWeapons.includes(w.id),
+      );
+      if (candidates.length > 0) {
+        const picked = candidates[Math.floor(Math.random() * candidates.length)];
+        this.save.inventory.ownedWeapons.push(picked.id);
+        this.save.inventory.weaponMag[picked.id] = picked.magSize;
+        unlockedWeaponId = picked.id;
+        unlockedWeaponName = picked.name;
+        summary = `Unlocked ${picked.name} in your Backpack & Armory!`;
+      } else {
+        this.save.coins += seg.amount;
+        summary = `All eligible firearms owned — credited +${seg.amount.toLocaleString()} Coins!`;
+      }
+    }
+
+    audioEngine.playLevelUp();
+    this.notify(`Spin Reward: ${summary}`, 'emerald');
+    saveGameSafe(this.save);
+    this.emitHud();
+
+    return {
+      dropId,
+      segmentId: seg.id,
+      label: seg.label,
+      summary,
+      unlockedWeaponId,
+      unlockedWeaponName,
+    };
+  }
+
+  public dismissCashDropModal(): void {
+    this.pendingCashDrop = null;
+    if (this.screen === 'paused') {
+      this.screen = 'playing';
+      audioEngine.setScreenMode('playing');
+    }
+    this.emitHud();
+  }
+
   private updateTurret(dt: number): void {
     if (!this.world?.turretHead || !this.world.turretPos || this.save.baseUpgrades.turret < 1) return;
     this.turretCooldown = Math.max(0, this.turretCooldown - dt);
@@ -5218,6 +5820,22 @@ export class GameEngine {
 
     this.spawnBurst(e.x, 1.1, e.z, 0xf59e0b, e.category === 'boss' ? 28 : 12);
 
+    // Rare Cash Drop spawn scaled by Pet Luck + guaranteed early introduction encounter
+    const { bonuses: petLuckCtx } = this.getEquippedPetContext();
+    const luckRateBonus = petLuckCtx.luckBonus * 0.0014;
+    this.killsSinceLastCashDrop += 1;
+    const cashChance =
+      e.category === 'boss'
+        ? 0.45
+        : e.category === 'giant'
+        ? 0.14 + luckRateBonus
+        : 0.045 + luckRateBonus;
+    const guaranteedFirst = this.killsSinceLastCashDrop >= 7 && (this.save.claimedSpinTokens?.length ?? 0) === 0;
+    if (!this.pendingCashDrop && (guaranteedFirst || Math.random() < cashChance)) {
+      this.killsSinceLastCashDrop = 0;
+      this.spawnCashDrop(e.x + 0.4, e.z - 0.3, e.name);
+    }
+
     if (this.raidActive && !this.enemies.some((en) => en.isRaider)) {
       this.raidActive = false;
       this.save.coins += 260;
@@ -5310,7 +5928,8 @@ export class GameEngine {
         dropQueue.push({ key, amount: 1 });
       }
     } else {
-      const chance = e.isNightSpawn ? 0.88 : 0.68;
+      const petLuckDropBonus = this.getEquippedPetContext().bonuses.luckBonus * 0.0025;
+      const chance = Math.min(0.95, (e.isNightSpawn ? 0.88 : 0.68) + petLuckDropBonus);
       if (Math.random() < chance) {
         const roll = Math.random();
         const key: ResourceKey =
@@ -6709,6 +7328,47 @@ export class GameEngine {
       ambientZoneLabel: this.ambientZoneLabel,
       playerRooted: this.playerRootTimer > 0,
       weaponOverdriveRemaining: Math.ceil(this.weaponOverdriveTimer),
+      pets: (() => {
+        const petsState = this.ensurePetsState();
+        const { def, owned, bonuses } = this.getEquippedPetContext();
+        const activePet: ActivePetHudInfo | null =
+          def && owned
+            ? {
+                id: def.id,
+                name: def.name,
+                title: def.title,
+                species: def.species,
+                tier: def.tier,
+                rarity: def.rarity,
+                level: owned.level,
+                xp: owned.xp,
+                xpToNext: getPetXpToNext(owned.level),
+                hunger: Math.round(owned.hunger),
+                energy: Math.round(owned.energy),
+                resting: owned.resting,
+                careStatus: bonuses.careStatus,
+                damageBonus: bonuses.damageBonus,
+                luckBonus: bonuses.luckBonus,
+                hpBonus: bonuses.hpBonus,
+                accentHex: def.accentHex,
+                abilityName: def.abilityName,
+                abilityDesc: def.abilityDesc,
+              }
+            : null;
+        const hudPets: PetsHudState = {
+          ownedPets: petsState.ownedPets.map((p) => ({
+            ...p,
+            hunger: Math.round(p.hunger),
+            energy: Math.round(p.energy),
+          })),
+          equippedPetId: petsState.equippedPetId,
+          petFood: { ...petsState.petFood },
+          activePet,
+        };
+        return hudPets;
+      })(),
+      pendingCashDrop: this.pendingCashDrop,
+      claimedSpinCount: this.save.claimedSpinTokens?.length ?? 0,
     });
   }
 
@@ -6937,6 +7597,16 @@ export class GameEngine {
       this.scene.remove(d.model.root);
     }
     this.dyingEnemies = [];
+    if (this.petModel3D) {
+      this.scene.remove(this.petModel3D.root);
+      disposeObject3D(this.petModel3D.root);
+      this.petModel3D = null;
+    }
+    for (const cd of this.cashDrops) {
+      this.scene.remove(cd.mesh);
+      disposeObject3D(cd.mesh);
+    }
+    this.cashDrops = [];
     if (this.world) this.world.dispose();
     if (this.eventScene) this.eventScene.dispose();
     this.weatherParticles.dispose();

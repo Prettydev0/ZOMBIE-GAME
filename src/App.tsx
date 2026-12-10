@@ -9,6 +9,7 @@ import { MobileControls } from './components/MobileControls';
 import { Modals } from './components/Modals';
 import { NoInternetScreen } from './components/NoInternetScreen';
 import { RareWeaponModal } from './components/RareWeaponModal';
+import { SpinWheelModal } from './components/SpinWheelModal';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { adMobService, type AdServiceState } from './ads/adMobService';
 import { connectionService, type ConnectivitySnapshot } from './network/connectionService';
@@ -331,6 +332,37 @@ export default function App() {
     return adMobService.openPrivacyOptionsForm();
   };
 
+  const handleUnlockSpinWheelAd = async (dropId: string): Promise<boolean> => {
+    if (adActionBusy) return false;
+    setAdActionBusy(true);
+    try {
+      const result = await adMobService.showRewardedAdFor('spin_wheel', {
+        resumeCountdown: false,
+      });
+      if (!result.rewarded) return false;
+      return engineRef.current?.markCashDropAdUnlocked(dropId) ?? false;
+    } finally {
+      setAdActionBusy(false);
+    }
+  };
+
+  const handleClaimSpinReward = async (dropId: string, segmentId: string) => {
+    // Attempt server single-use token ledger confirmation when online/Express reachable
+    try {
+      const resp = await fetch('/api/spin-wheel/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tokenId: dropId, segmentId }),
+      });
+      if (resp.status === 409) {
+        return null;
+      }
+    } catch {
+      // Offline/Capacitor native fallback relies on local save claimedSpinTokens deduplication
+    }
+    return engineRef.current?.claimCashDropSpinReward(dropId, segmentId) ?? null;
+  };
+
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-[#090b0f]">
       {/* Isolated WebGL Viewport Container */}
@@ -582,8 +614,19 @@ export default function App() {
         </div>
       )}
 
+      {/* CASH DROP REWARDED SPIN WHEEL MODAL */}
+      <SpinWheelModal
+        pendingDrop={hud?.pendingCashDrop ?? null}
+        adState={adState}
+        adActionBusy={adActionBusy}
+        onWatchRewardedAd={handleUnlockSpinWheelAd}
+        onClaimSpinReward={handleClaimSpinReward}
+        onDismiss={() => engineRef.current?.dismissCashDropModal()}
+      />
+
       {/* PAUSE MENU */}
       {hud?.screen === 'paused' &&
+        !hud?.pendingCashDrop &&
         activeModal === 'none' &&
         adState.adOverlayPhase === 'none' &&
         !adState.adShowing && (
@@ -661,6 +704,24 @@ export default function App() {
                 className="min-h-[46px] w-full rounded-xl border border-amber-400/70 bg-gradient-to-r from-amber-500 to-orange-500 py-3 font-display text-sm font-bold uppercase tracking-wider text-zinc-950 hover:brightness-110 active:scale-95 disabled:opacity-50"
               >
                 Recover at Survival Base
+              </button>
+              <button
+                type="button"
+                disabled={adActionBusy}
+                onClick={async () => {
+                  if (adActionBusy) return;
+                  setAdActionBusy(true);
+                  try {
+                    await adMobService.showInterstitialAtTransition('game_over_recovery');
+                  } finally {
+                    setAdActionBusy(false);
+                    engineRef.current?.respawnAtBase();
+                    engineRef.current?.setScreen('title');
+                  }
+                }}
+                className="min-h-[42px] w-full rounded-xl border border-red-500/45 bg-[#1b1216] py-2.5 font-display text-xs font-bold uppercase tracking-wider text-red-200 hover:border-red-400 disabled:opacity-50"
+              >
+                Return to Main Menu
               </button>
             </div>
           </div>
@@ -771,6 +832,11 @@ export default function App() {
           onWatchRewardedBonusCoins={() => handleRewardedPlacement('bonus_coins')}
           onWatchRewardedWeaponBonus={() => handleRewardedPlacement('weapon_bonus')}
           onOpenPrivacyConsent={handleOpenPrivacyConsent}
+          onBuyPet={(petId) => engineRef.current?.buyPet(petId)}
+          onEquipPet={(petId) => engineRef.current?.equipPet(petId)}
+          onBuyPetFood={(foodId, qty) => engineRef.current?.buyPetFood(foodId, qty)}
+          onFeedPet={(petId, foodId) => engineRef.current?.feedPet(petId, foodId)}
+          onTogglePetRest={(petId) => engineRef.current?.togglePetRest(petId)}
         />
       )}
 

@@ -1,4 +1,5 @@
 import { QUESTS, createInitialSaveData } from './catalog';
+import { sanitizePetsState } from './pets';
 import { resolveEffectiveGraphicsQuality, sanitizeGameSettings, sanitizeHudLayout } from './settings';
 import { ResourceKey, SaveData, ZoneId } from './types';
 import { sanitizeWeatherState } from './weather';
@@ -203,6 +204,10 @@ export function mergeWithDefaults(parsed: SaveData): SaveData {
     bikeFuel: typeof parsed.bikeFuel === 'number' && Number.isFinite(parsed.bikeFuel) ? Math.max(0, Math.min(100, parsed.bikeFuel)) : 100,
     nightmareMode: Boolean(parsed.nightmareMode),
     bestArenaWave: typeof parsed.bestArenaWave === 'number' && Number.isFinite(parsed.bestArenaWave) ? Math.max(0, Math.floor(parsed.bestArenaWave)) : 0,
+    pets: sanitizePetsState(parsed.pets),
+    claimedSpinTokens: Array.isArray(parsed.claimedSpinTokens)
+      ? parsed.claimedSpinTokens.filter((t): t is string => typeof t === 'string').slice(-60)
+      : [],
   };
 }
 

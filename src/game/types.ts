@@ -98,6 +98,105 @@ export type ShopBuyKind =
   | 'adrenaline'
   | 'crystal_crate';
 
+export type PetTier = 'starter' | 'advanced' | 'mythical';
+
+export type PetRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'mythical';
+
+export type PetSpecies =
+  | 'dog'
+  | 'cat'
+  | 'rabbit'
+  | 'fox'
+  | 'wolf'
+  | 'lion'
+  | 'snake'
+  | 'cobra'
+  | 'bear'
+  | 'cyber_wolf'
+  | 'phoenix'
+  | 'cerberus'
+  | 'yeti'
+  | 'mammoth'
+  | 'ghoul';
+
+export type PetId = string;
+
+export type PetFoodId = 'kibble' | 'steak' | 'treat' | 'elixir_feast';
+
+export type SpinRewardKind =
+  | 'coins'
+  | 'supplies'
+  | 'health_boost'
+  | 'pet_food'
+  | 'crystals'
+  | 'weapon_or_coins';
+
+export interface SpinWheelSegment {
+  id: string;
+  label: string;
+  shortLabel: string;
+  rewardKind: SpinRewardKind;
+  amount: number;
+  secondaryAmount?: number;
+  weight: number;
+  colorHex: string;
+  textHex: string;
+  description: string;
+}
+
+export interface PendingCashDrop {
+  dropId: string;
+  source: string;
+  createdAt: number;
+  unlockedByAd: boolean;
+  claimed: boolean;
+}
+
+export interface SpinWheelClaimResult {
+  dropId: string;
+  segmentId: string;
+  label: string;
+  summary: string;
+  unlockedWeaponId?: WeaponId;
+  unlockedWeaponName?: string;
+}
+
+export interface ActivePetHudInfo {
+  id: PetId;
+  name: string;
+  title: string;
+  species: PetSpecies;
+  tier: PetTier;
+  rarity: PetRarity;
+  level: number;
+  xp: number;
+  xpToNext: number;
+  hunger: number;
+  energy: number;
+  resting: boolean;
+  careStatus: 'peak' | 'hungry' | 'tired' | 'exhausted' | 'resting';
+  damageBonus: number;
+  luckBonus: number;
+  hpBonus: number;
+  accentHex: string;
+  abilityName: string;
+  abilityDesc: string;
+}
+
+export interface PetsHudState {
+  ownedPets: {
+    id: PetId;
+    level: number;
+    xp: number;
+    hunger: number;
+    energy: number;
+    resting: boolean;
+  }[];
+  equippedPetId: PetId | null;
+  petFood: Record<PetFoodId, number>;
+  activePet: ActivePetHudInfo | null;
+}
+
 export interface WeaponDef {
   id: WeaponId;
   name: string;
@@ -397,6 +496,19 @@ export interface SaveData {
   bikeFuel?: number;
   nightmareMode?: boolean;
   bestArenaWave?: number;
+  pets?: {
+    ownedPets: {
+      id: PetId;
+      level: number;
+      xp: number;
+      hunger: number;
+      energy: number;
+      resting: boolean;
+    }[];
+    equippedPetId: PetId | null;
+    petFood: Record<PetFoodId, number>;
+  };
+  claimedSpinTokens?: string[];
 }
 
 export interface InteractPrompt {
@@ -613,4 +725,7 @@ export interface HudSnapshot {
   playerRooted?: boolean;
   bossSpecialLabel?: string;
   weaponOverdriveRemaining?: number;
+  pets?: PetsHudState;
+  pendingCashDrop?: PendingCashDrop | null;
+  claimedSpinCount?: number;
 }

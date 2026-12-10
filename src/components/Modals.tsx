@@ -50,6 +50,17 @@ import { LoadedSpriteBank } from '../game/spriteAssets';
 import { DUNGEON_IMAGES, UPGRADE_IMAGES } from '../game/upgradeDungeonImages';
 import { resolveWeaponThumb } from '../game/weaponImages';
 import { WORLD_EVENT_DEFS } from '../game/worldEvents';
+import {
+  PET_FOOD_LIST,
+  PET_LIST,
+  PET_RARITY_META,
+  PET_TIER_META,
+  PETS,
+  PetDef,
+  computePetBonuses,
+  getPetXpToNext,
+} from '../game/pets';
+import { PetFoodSvg, PetPortraitSvg } from './PetArtwork';
 import type { AdServiceState } from '../ads/adMobService';
 import {
   ActiveModal,
@@ -59,6 +70,9 @@ import {
   GraphicsQuality,
   HudSnapshot,
   ItemRarity,
+  PetFoodId,
+  PetId,
+  PetTier,
   ResourceKey,
   ShopBuyKind,
   ThrowableId,
@@ -114,6 +128,11 @@ interface ModalsProps {
   onWatchRewardedBonusCoins?: () => Promise<boolean>;
   onWatchRewardedWeaponBonus?: () => Promise<boolean>;
   onOpenPrivacyConsent?: () => Promise<{ opened: boolean; message: string }>;
+  onBuyPet?: (petId: PetId) => void;
+  onEquipPet?: (petId: PetId | null) => void;
+  onBuyPetFood?: (foodId: PetFoodId, qty?: number) => void;
+  onFeedPet?: (petId: PetId, foodId: PetFoodId) => void;
+  onTogglePetRest?: (petId: PetId) => void;
 }
 
 const WEAPON_CATEGORIES: { id: 'all' | WeaponCategory; label: string }[] = [
@@ -512,10 +531,17 @@ export const Modals: React.FC<ModalsProps> = ({
   onWatchRewardedBonusCoins,
   onWatchRewardedWeaponBonus,
   onOpenPrivacyConsent,
+  onBuyPet,
+  onEquipPet,
+  onBuyPetFood,
+  onFeedPet,
+  onTogglePetRest,
 }) => {
   const [baseTab, setBaseTab] = useState<'upgrades' | 'allies' | 'mods' | 'defenses'>('upgrades');
   const [modWeaponId, setModWeaponId] = useState<WeaponId>('pistol');
-  const [shopTab, setShopTab] = useState<'guns' | 'armour' | 'ammo' | 'medical' | 'equipment' | 'special'>('guns');
+  const [shopTab, setShopTab] = useState<'guns' | 'armour' | 'ammo' | 'medical' | 'equipment' | 'special' | 'pet_shop'>('guns');
+  const [petTierFilter, setPetTierFilter] = useState<'all' | PetTier>('all');
+  const [inspectedPet, setInspectedPet] = useState<PetDef | null>(null);
   const [invTab, setInvTab] = useState<'resources' | 'weapons' | 'armour'>('resources');
   const [settingsTab, setSettingsTab] = useState<SettingsSection>('controls');
   const [rarityFilter, setRarityFilter] = useState<'all' | ItemRarity>('all');
@@ -667,6 +693,7 @@ export const Modals: React.FC<ModalsProps> = ({
               type="button"
               onClick={() => {
                 setInspectedWeapon(null);
+                setInspectedPet(null);
                 setPendingRareSell(null);
                 setPendingUpgradeKey(null);
                 onClose();
@@ -1080,7 +1107,7 @@ export const Modals: React.FC<ModalsProps> = ({
                 </div>
               )}
 
-              {/* 6 Shop Categories */}
+              {/* 7 Shop Categories (Weapons, Armour, Ammo, Medical, Equipment, Special & PET SHOP) */}
               <div className="flex flex-wrap gap-1.5 sm:gap-2 border-b border-[#272f3a] pb-3">
                 {[
                   { id: 'guns' as const, label: `Guns (${allFirearms.length})`, activeCls: 'bg-sky-500 text-zinc-950' },
@@ -1093,6 +1120,11 @@ export const Modals: React.FC<ModalsProps> = ({
                   { id: 'medical' as const, label: 'Medical Supplies', activeCls: 'bg-emerald-500 text-zinc-950' },
                   { id: 'equipment' as const, label: 'Equipment', activeCls: 'bg-amber-500 text-zinc-950' },
                   { id: 'special' as const, label: 'Special Items', activeCls: 'bg-purple-500 text-zinc-950' },
+                  {
+                    id: 'pet_shop' as const,
+                    label: `PET SHOP (${hud.pets?.ownedPets.length ?? 0}/${PET_LIST.length})`,
+                    activeCls: 'bg-gradient-to-r from-amber-400 to-orange-400 text-zinc-950 shadow-[0_0_12px_rgba(251,191,36,0.4)]',
+                  },
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -1731,6 +1763,371 @@ export const Modals: React.FC<ModalsProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Tab 7: PET SHOP (Companions, Care, Feeding, Rest & Progression) */}
+              {shopTab === 'pet_shop' && (() => {
+                const petsState = hud.pets;
+                const ownedPets = petsState?.ownedPets ?? [];
+                const equippedId = petsState?.equippedPetId ?? null;
+                const petFoodInv = petsState?.petFood ?? { kibble: 0, steak: 0, treat: 0, elixir_feast: 0 };
+                const activeOwned = equippedId ? ownedPets.find((p) => p.id === equippedId) ?? null : null;
+                const activeDef = equippedId ? PETS[equippedId] ?? null : null;
+                const activeBonuses = computePetBonuses(activeDef, activeOwned);
+                const visiblePets = PET_LIST.filter((p) => petTierFilter === 'all' || p.tier === petTierFilter);
+
+                return (
+                  <div className="space-y-4">
+                    {/* Active Equipped Pet Care Station */}
+                    {activeDef && activeOwned ? (
+                      <div
+                        className="rounded-xl border p-3.5 shadow-lg"
+                        style={{
+                          borderColor: PET_RARITY_META[activeDef.rarity].border,
+                          background: `linear-gradient(145deg, ${activeDef.accentHex}1c 0%, #141c27 72%)`,
+                        }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <PetPortraitSvg
+                              species={activeDef.species}
+                              primaryHex={activeDef.primaryHex}
+                              secondaryHex={activeDef.secondaryHex}
+                              accentHex={activeDef.accentHex}
+                              className="h-14 w-14 shrink-0"
+                            />
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-display text-base font-bold text-zinc-50">
+                                  {activeDef.name}
+                                </span>
+                                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
+                                  Equipped · Lv {activeOwned.level}
+                                </span>
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase"
+                                  style={{
+                                    color: PET_RARITY_META[activeDef.rarity].color,
+                                    backgroundColor: PET_RARITY_META[activeDef.rarity].bg,
+                                  }}
+                                >
+                                  {PET_RARITY_META[activeDef.rarity].label}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 text-[11px] font-semibold text-zinc-200 tabular-nums">
+                                +{activeBonuses.damageBonus} DMG · +{activeBonuses.luckBonus}% LUCK · +{activeBonuses.hpBonus} HP
+                                {activeBonuses.careMultiplier < 1 && (
+                                  <span className="ml-2 text-amber-300">
+                                    ({Math.round(activeBonuses.careMultiplier * 100)}% output — {activeOwned.resting ? 'Resting' : 'Needs Care'})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 text-[10px] text-zinc-400 tabular-nums">
+                                XP {activeOwned.xp} / {getPetXpToNext(activeOwned.level)} · {activeDef.abilityName}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onTogglePetRest?.(activeOwned.id)}
+                              className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${
+                                activeOwned.resting
+                                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                  : 'border-sky-400/60 bg-sky-500/15 text-sky-200 hover:border-sky-300'
+                              }`}
+                            >
+                              {activeOwned.resting ? 'Wake Up' : 'Rest Pet'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onEquipPet?.(null)}
+                              className="rounded-lg border border-white/15 bg-[#1b2430] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:border-amber-400"
+                            >
+                              Unequip
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Hunger & Energy Meters + Quick Feed */}
+                        <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+                          <div>
+                            <div className="mb-1 flex justify-between text-[11px] font-bold tabular-nums">
+                              <span className={activeOwned.hunger >= 25 ? 'text-lime-300' : 'text-red-300'}>
+                                HUNGER
+                              </span>
+                              <span>{Math.round(activeOwned.hunger)}%</span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-900">
+                              <div
+                                className={`h-full transition-all ${
+                                  activeOwned.hunger >= 25 ? 'bg-lime-400' : 'bg-red-500'
+                                }`}
+                                style={{ width: `${Math.max(2, activeOwned.hunger)}%` }}
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <div className="mb-1 flex justify-between text-[11px] font-bold tabular-nums">
+                              <span className={activeOwned.energy >= 20 ? 'text-sky-300' : 'text-amber-300'}>
+                                ENERGY
+                              </span>
+                              <span>{Math.round(activeOwned.energy)}%</span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-900">
+                              <div
+                                className={`h-full transition-all ${
+                                  activeOwned.energy >= 20 ? 'bg-sky-400' : 'bg-amber-500'
+                                }`}
+                                style={{ width: `${Math.max(2, activeOwned.energy)}%` }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                            Feed Now:
+                          </span>
+                          {PET_FOOD_LIST.map((food) => {
+                            const count = petFoodInv[food.id] ?? 0;
+                            return (
+                              <button
+                                key={food.id}
+                                type="button"
+                                disabled={count <= 0}
+                                onClick={() => onFeedPet?.(activeOwned.id, food.id)}
+                                className="flex items-center gap-1.5 rounded-md border border-white/15 bg-[#10161e] px-2.5 py-1 text-[11px] font-bold text-zinc-100 hover:border-amber-400 disabled:opacity-45"
+                              >
+                                <PetFoodSvg foodId={food.id} className="h-4 w-4" />
+                                <span>{food.name}</span>
+                                <span className="text-amber-300 tabular-nums">×{count}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-amber-400/35 bg-[#141b25] p-3 text-xs text-zinc-300">
+                        <strong className="text-amber-300">No Companion Equipped:</strong> Adopt a loyal survival pet below or select one from your roster. Companions fight zombies alongside you, boost Damage, Luck &amp; Max HP, and never permanently die.
+                      </div>
+                    )}
+
+                    {/* Pet Food Supply Shelf */}
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="font-display text-xs font-bold uppercase tracking-wider text-amber-300">
+                          Companion Food &amp; Rations
+                        </span>
+                        <span className="text-[10px] text-zinc-400">
+                          Feeding restores Hunger &amp; Energy for full stat output
+                        </span>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                        {PET_FOOD_LIST.map((food) => {
+                          const cost = priceOf(food.price);
+                          const count = petFoodInv[food.id] ?? 0;
+                          const afford = hud.coins >= cost;
+                          return (
+                            <div
+                              key={food.id}
+                              className="flex flex-col justify-between rounded-lg border border-[#2c3847] bg-[#161e29] p-2.5"
+                            >
+                              <div className="flex items-start gap-2.5">
+                                <PetFoodSvg foodId={food.id} className="h-9 w-9 shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-bold text-zinc-100">{food.name}</div>
+                                  <div className="text-[10px] font-semibold text-lime-300 tabular-nums">
+                                    +{food.hungerRestore}% Hunger · +{food.energyRestore}% Energy
+                                  </div>
+                                  <div className="text-[10px] text-zinc-400 tabular-nums">Owned: {count}</div>
+                                </div>
+                              </div>
+                              <div className="mt-2 flex gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={!afford}
+                                  onClick={() => onBuyPetFood?.(food.id, 1)}
+                                  className="flex flex-1 items-center justify-center gap-1 rounded bg-amber-400 py-1 text-[11px] font-black text-zinc-950 hover:bg-amber-300 disabled:bg-zinc-700 disabled:text-zinc-400"
+                                >
+                                  <Coins className="h-3 w-3" />
+                                  <span>Buy · {cost}</span>
+                                </button>
+                                {activeOwned && count > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onFeedPet?.(activeOwned.id, food.id)}
+                                    className="rounded border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500 hover:text-zinc-950"
+                                  >
+                                    Feed
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Pet Tier Filter Strip */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#272f3a] pt-3">
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { id: 'all' as const, label: `All Companions (${PET_LIST.length})` },
+                          { id: 'starter' as const, label: 'Starter' },
+                          { id: 'advanced' as const, label: 'Advanced' },
+                          { id: 'mythical' as const, label: 'Mythical & Legendary' },
+                        ].map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setPetTierFilter(t.id)}
+                            className={`rounded-md px-3 py-1 text-xs font-bold ${
+                              petTierFilter === t.id
+                                ? 'bg-amber-400 text-zinc-950'
+                                : 'bg-[#1d2530] text-zinc-300 hover:bg-[#263140]'
+                            }`}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="text-[11px] font-semibold text-zinc-400 tabular-nums">
+                        Hunter Lv {hud.playerLevel}
+                      </span>
+                    </div>
+
+                    {/* Pet Catalog Grid */}
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      {visiblePets.map((pet) => {
+                        const rMeta = PET_RARITY_META[pet.rarity];
+                        const tMeta = PET_TIER_META[pet.tier];
+                        const ownedState = ownedPets.find((o) => o.id === pet.id) ?? null;
+                        const isEquipped = equippedId === pet.id;
+                        const locked = !ownedState && hud.playerLevel < pet.requiredLevel;
+                        const cost = priceOf(pet.price);
+                        const afford = hud.coins >= cost;
+
+                        return (
+                          <div
+                            key={pet.id}
+                            className="flex flex-col justify-between rounded-xl border p-3 shadow-md"
+                            style={{
+                              borderColor: locked ? '#323a46' : rMeta.border,
+                              background: locked
+                                ? '#141921'
+                                : `linear-gradient(155deg, ${pet.accentHex}18 0%, #19222f 75%)`,
+                            }}
+                          >
+                            <div>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="relative shrink-0">
+                                    <PetPortraitSvg
+                                      species={pet.species}
+                                      primaryHex={pet.primaryHex}
+                                      secondaryHex={pet.secondaryHex}
+                                      accentHex={pet.accentHex}
+                                      className={`h-14 w-14 ${locked ? 'opacity-45 grayscale' : ''}`}
+                                    />
+                                    {locked && (
+                                      <div className="absolute inset-0 flex items-center justify-center rounded-full bg-black/55">
+                                        <Lock className="h-5 w-5 text-red-400" />
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="truncate font-display text-sm font-bold text-zinc-50">
+                                      {pet.name}
+                                    </div>
+                                    <div className="truncate text-[11px] font-medium text-zinc-300">
+                                      {pet.title}
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap gap-1">
+                                      <span
+                                        className="rounded px-1.5 py-0.5 text-[9px] font-bold uppercase"
+                                        style={{ color: rMeta.color, backgroundColor: rMeta.bg }}
+                                      >
+                                        {rMeta.label}
+                                      </span>
+                                      <span
+                                        className="rounded px-1.5 py-0.5 text-[9px] font-bold uppercase"
+                                        style={{ color: tMeta.color, backgroundColor: tMeta.bg }}
+                                      >
+                                        {tMeta.label}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-lg border border-white/10 bg-[#10161f] px-2 py-1.5 text-center text-[10px] font-bold tabular-nums">
+                                <div>
+                                  <div className="text-zinc-400">DMG</div>
+                                  <div className="text-amber-300">+{pet.baseDamageBonus}</div>
+                                </div>
+                                <div>
+                                  <div className="text-zinc-400">LUCK</div>
+                                  <div className="text-emerald-300">+{pet.baseLuckBonus}%</div>
+                                </div>
+                                <div>
+                                  <div className="text-zinc-400">HP</div>
+                                  <div className="text-sky-300">+{pet.baseHpBonus}</div>
+                                </div>
+                              </div>
+
+                              <div className="mt-1.5 text-[10px] text-zinc-300">
+                                <span className="font-bold text-amber-300">{pet.abilityName}:</span>{' '}
+                                {pet.abilityDesc}
+                              </div>
+                            </div>
+
+                            <div className="mt-3 flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setInspectedPet(pet)}
+                                className="flex items-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/15 px-2.5 py-1.5 text-[11px] font-bold text-sky-200 hover:border-sky-300"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                <span>Details</span>
+                              </button>
+
+                              {ownedState ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onEquipPet?.(isEquipped ? null : pet.id)}
+                                  className={`flex flex-1 items-center justify-center gap-1 rounded-md py-1.5 text-xs font-bold ${
+                                    isEquipped
+                                      ? 'border border-emerald-400/60 bg-emerald-500/25 text-emerald-200'
+                                      : 'bg-[#2a3849] text-zinc-100 hover:bg-amber-400 hover:text-zinc-950'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  <span>{isEquipped ? 'Equipped' : `Equip (Lv ${ownedState.level})`}</span>
+                                </button>
+                              ) : locked ? (
+                                <div className="flex-1 rounded-md border border-rose-500/40 bg-rose-950/75 py-1.5 text-center text-[10px] font-bold text-rose-300 tabular-nums">
+                                  LOCKED · Lv {pet.requiredLevel}
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={!afford}
+                                  onClick={() => onBuyPet?.(pet.id)}
+                                  className="flex flex-1 items-center justify-center gap-1 rounded-md bg-gradient-to-r from-amber-400 to-yellow-300 py-1.5 text-xs font-black text-zinc-950 hover:brightness-110 disabled:bg-none disabled:bg-zinc-700 disabled:text-zinc-400"
+                                >
+                                  <Coins className="h-3.5 w-3.5" />
+                                  <span>BUY · {cost.toLocaleString()}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -3547,6 +3944,139 @@ export const Modals: React.FC<ModalsProps> = ({
             </div>
           </div>
         )}
+
+        {/* PET DETAILS INSPECTION DIALOG */}
+        {inspectedPet && (() => {
+          const rMeta = PET_RARITY_META[inspectedPet.rarity];
+          const tMeta = PET_TIER_META[inspectedPet.tier];
+          const ownedState = hud.pets?.ownedPets.find((o) => o.id === inspectedPet.id) ?? null;
+          const isEquipped = hud.pets?.equippedPetId === inspectedPet.id;
+          const locked = !ownedState && hud.playerLevel < inspectedPet.requiredLevel;
+          const cost = priceOf(inspectedPet.price);
+          const afford = hud.coins >= cost;
+          const scaled = computePetBonuses(
+            inspectedPet,
+            ownedState ?? { id: inspectedPet.id, level: 1, xp: 0, hunger: 100, energy: 100, resting: false },
+          );
+
+          return (
+            <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/82 p-2 sm:p-4">
+              <div
+                className="max-h-full w-full max-w-lg overflow-y-auto rounded-2xl border-2 bg-[#141c27] p-4 sm:p-5 shadow-2xl"
+                style={{ borderColor: rMeta.border }}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <PetPortraitSvg
+                      species={inspectedPet.species}
+                      primaryHex={inspectedPet.primaryHex}
+                      secondaryHex={inspectedPet.secondaryHex}
+                      accentHex={inspectedPet.accentHex}
+                      className="h-16 w-16 shrink-0"
+                    />
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="rounded px-2 py-0.5 text-[10px] font-bold uppercase"
+                          style={{ color: rMeta.color, backgroundColor: rMeta.bg }}
+                        >
+                          {rMeta.label}
+                        </span>
+                        <span
+                          className="rounded px-2 py-0.5 text-[10px] font-bold uppercase"
+                          style={{ color: tMeta.color, backgroundColor: tMeta.bg }}
+                        >
+                          {tMeta.label} Tier
+                        </span>
+                      </div>
+                      <h3 className="mt-1 font-display text-xl font-bold text-zinc-50">
+                        {inspectedPet.name}{' '}
+                        <span className="text-sm font-medium text-zinc-400">· {inspectedPet.title}</span>
+                      </h3>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectedPet(null)}
+                    className="rounded-lg border border-white/15 bg-[#1e2734] p-1.5 text-zinc-200 hover:border-amber-400"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <p className="mt-3 text-xs leading-relaxed text-zinc-300">{inspectedPet.description}</p>
+
+                <div className="mt-3 rounded-xl border border-amber-400/35 bg-[#10161e] p-3">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                    Companion Perk: {inspectedPet.abilityName}
+                  </div>
+                  <div className="mt-1 text-xs text-zinc-200">{inspectedPet.abilityDesc}</div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-2 text-xs tabular-nums">
+                  <div className="rounded-lg border border-white/10 bg-[#10161f] p-2.5">
+                    <div className="text-[10px] text-zinc-400">Hunter Damage Bonus</div>
+                    <div className="font-bold text-amber-300">+{scaled.damageBonus} DMG</div>
+                  </div>
+                  <div className="rounded-lg border border-white/10 bg-[#10161f] p-2.5">
+                    <div className="text-[10px] text-zinc-400">Scavenge &amp; Crit Luck</div>
+                    <div className="font-bold text-emerald-300">+{scaled.luckBonus}% LUCK</div>
+                  </div>
+                  <div className="rounded-lg border border-white/10 bg-[#10161f] p-2.5">
+                    <div className="text-[10px] text-zinc-400">Survivor Max HP Boost</div>
+                    <div className="font-bold text-sky-300">+{scaled.hpBonus} HP</div>
+                  </div>
+                  <div className="rounded-lg border border-white/10 bg-[#10161f] p-2.5">
+                    <div className="text-[10px] text-zinc-400">Combat Strike Style</div>
+                    <div className="font-bold text-zinc-100">
+                      {inspectedPet.attackStyle === 'projectile' ? 'Ranged Bolt' : 'Melee Dash'} ({inspectedPet.attackRange}m)
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex items-center justify-between gap-2">
+                  <div className="text-xs text-zinc-300 tabular-nums">
+                    Required Hunter Level: <strong className={locked ? 'text-red-400' : 'text-emerald-300'}>Lv {inspectedPet.requiredLevel}</strong>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setInspectedPet(null)}
+                      className="rounded-lg border border-[#445468] bg-[#222d3c] px-4 py-2 text-xs font-bold text-zinc-100"
+                    >
+                      Close
+                    </button>
+                    {ownedState ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onEquipPet?.(isEquipped ? null : inspectedPet.id);
+                          setInspectedPet(null);
+                        }}
+                        className="rounded-lg bg-gradient-to-r from-emerald-400 to-lime-400 px-4 py-2 text-xs font-black text-zinc-950"
+                      >
+                        {isEquipped ? 'Unequip Pet' : 'Equip Pet'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={locked || !afford}
+                        onClick={() => {
+                          onBuyPet?.(inspectedPet.id);
+                          setInspectedPet(null);
+                        }}
+                        className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-yellow-300 px-4 py-2 text-xs font-black text-zinc-950 disabled:bg-none disabled:bg-zinc-700 disabled:text-zinc-400"
+                      >
+                        <Coins className="h-3.5 w-3.5" />
+                        <span>{locked ? `Requires Lv ${inspectedPet.requiredLevel}` : `Adopt · ${cost.toLocaleString()}`}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* BASE UPGRADE CONFIRMATION DIALOG */}
         {pendingUpgradeDef && (() => {

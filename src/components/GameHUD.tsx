@@ -287,6 +287,65 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           </div>
 
+          {/* Equipped Pet Companion Status Chip */}
+          {hud.pets?.activePet && (() => {
+            const pet = hud.pets.activePet;
+            const lowCare = pet.hunger < 25 || pet.energy < 20;
+            return (
+              <button
+                type="button"
+                onClick={() => onOpenModal('shop')}
+                className={`pointer-events-auto flex flex-col gap-1 rounded-xl border px-2.5 py-1.5 text-left shadow-md transition-colors hover:border-amber-400 ${panelSurface} ${
+                  lowCare ? 'border-amber-400/80' : ''
+                }`}
+                title="Open Shop -> PET SHOP to feed or rest companion"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="truncate font-display text-[10px] font-bold text-amber-300">
+                    {pet.name} · LV {pet.level}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1 py-px text-[9px] font-black uppercase ${
+                      pet.resting
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : lowCare
+                        ? 'bg-amber-500/25 text-amber-300'
+                        : 'bg-emerald-500/20 text-emerald-300'
+                    }`}
+                  >
+                    {pet.resting ? 'Rest' : lowCare ? 'Care!' : 'Active'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 text-[9px] font-bold tabular-nums">
+                  <div>
+                    <div className="flex justify-between text-zinc-300">
+                      <span>HNG</span>
+                      <span>{pet.hunger}%</span>
+                    </div>
+                    <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className={`h-full ${pet.hunger >= 25 ? 'bg-lime-400' : 'bg-red-500'}`}
+                        style={{ width: `${Math.max(3, pet.hunger)}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-zinc-300">
+                      <span>ENG</span>
+                      <span>{pet.energy}%</span>
+                    </div>
+                    <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className={`h-full ${pet.energy >= 20 ? 'bg-sky-400' : 'bg-amber-500'}`}
+                        style={{ width: `${Math.max(3, pet.energy)}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </button>
+            );
+          })()}
+
           {/* Relocated Left-Side Combat & Status Badges (keeps Center Viewport Clear) */}
           {hud.comboCount >= 2 && (
             <div className="pointer-events-none flex flex-col rounded-lg border border-amber-400/80 bg-[#23190c]/92 px-2 py-1 shadow-md">

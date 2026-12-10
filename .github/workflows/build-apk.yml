@@ -30,11 +30,87 @@ jobs:
       - name: Install Dependencies
         run: bun install --frozen-lockfile
 
+      - name: Validate AdMob Configuration
+        env:
+          VITE_ADMOB_INTERSTITIAL_ID: ${{ vars.VITE_ADMOB_INTERSTITIAL_ID }}
+          VITE_ADMOB_REWARDED_ID: ${{ vars.VITE_ADMOB_REWARDED_ID }}
+          APP_ID: ${{ secrets.APP_ID }}
+        run: |
+          node -e '
+            const appId = (process.env.APP_ID || "").trim();
+            const interstitial = (process.env.VITE_ADMOB_INTERSTITIAL_ID || "").trim();
+            const rewarded = (process.env.VITE_ADMOB_REWARDED_ID || "").trim();
+            const errors = [];
+            if (!/^ca-app-pub-\d{16}~\d{10}$/.test(appId) || appId === "ca-app-pub-3940256099942544~3347511713") {
+              errors.push("GitHub Secret APP_ID is missing, invalid format, or still set to a Google test App ID.");
+            }
+            if (!/^ca-app-pub-\d{16}\/\d{10}$/.test(interstitial) || interstitial === "ca-app-pub-3940256099942544/1033173712") {
+              errors.push("GitHub Variable VITE_ADMOB_INTERSTITIAL_ID is missing, invalid format, or still set to a Google test Ad Unit ID.");
+            }
+            if (!/^ca-app-pub-\d{16}\/\d{10}$/.test(rewarded) || rewarded === "ca-app-pub-3940256099942544/5224354917") {
+              errors.push("GitHub Variable VITE_ADMOB_REWARDED_ID is missing, invalid format, or still set to a Google test Ad Unit ID.");
+            }
+            if (errors.length > 0) {
+              console.error(errors.join("\n"));
+              process.exit(1);
+            }
+            console.log("AdMob configuration check passed (App ID, Interstitial ID, Rewarded ID present and non-test).");
+          '
+
       - name: Build Game
-        run: bun run build
+        env:
+          VITE_ADMOB_INTERSTITIAL_ID: ${{ vars.VITE_ADMOB_INTERSTITIAL_ID }}
+          VITE_ADMOB_REWARDED_ID: ${{ vars.VITE_ADMOB_REWARDED_ID }}
+        run: |
+          bun run build
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const assetsDir = path.join("dist", "assets");
+            const jsFiles = fs.readdirSync(assetsDir).filter((f) => f.endsWith(".js"));
+            const bundle = jsFiles.map((f) => fs.readFileSync(path.join(assetsDir, f), "utf8")).join("\n");
+            const hasInterstitial = bundle.includes(process.env.VITE_ADMOB_INTERSTITIAL_ID.trim());
+            const hasRewarded = bundle.includes(process.env.VITE_ADMOB_REWARDED_ID.trim());
+            const hasTestIds = bundle.includes("3940256099942544");
+            if (!hasInterstitial || !hasRewarded || hasTestIds) {
+              console.error("Vite bundle AdMob verification failed:", { hasInterstitial, hasRewarded, hasTestIds });
+              process.exit(1);
+            }
+            console.log("Vite production bundle verified: real Interstitial & Rewarded IDs bundled, zero test Ad IDs.");
+          '
 
       - name: Sync Capacitor Android
         run: npx cap sync android
+
+      - name: Configure Android AdMob App ID
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const appId = (process.env.APP_ID || "").trim();
+            const stringsPath = "android/app/src/main/res/values/strings.xml";
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            const manifest = fs.readFileSync(manifestPath, "utf8");
+            if (!manifest.includes("com.google.android.gms.ads.APPLICATION_ID") || !manifest.includes("@string/admob_app_id")) {
+              console.error("AndroidManifest.xml is missing APPLICATION_ID -> @string/admob_app_id meta-data.");
+              process.exit(1);
+            }
+            const original = fs.readFileSync(stringsPath, "utf8");
+            const pattern = /<string\s+name="admob_app_id">[^<]*<\/string>/;
+            if (!pattern.test(original)) {
+              console.error("admob_app_id string resource not found in strings.xml.");
+              process.exit(1);
+            }
+            const updated = original.replace(pattern, `<string name="admob_app_id">${appId}</string>`);
+            fs.writeFileSync(stringsPath, updated, "utf8");
+            const verifyTxt = fs.readFileSync(stringsPath, "utf8");
+            if (!verifyTxt.includes(`<string name="admob_app_id">${appId}</string>`) || verifyTxt.includes("3940256099942544")) {
+              console.error("Failed to configure real admob_app_id in strings.xml.");
+              process.exit(1);
+            }
+            console.log("Configured real admob_app_id resource in strings.xml and verified AndroidManifest.xml reference.");
+          '
 
       - name: Build Debug APK
         working-directory: android
@@ -43,6 +119,10 @@ jobs:
           ./gradlew clean assembleDebug
 
       - name: Verify APK
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          VITE_ADMOB_INTERSTITIAL_ID: ${{ vars.VITE_ADMOB_INTERSTITIAL_ID }}
+          VITE_ADMOB_REWARDED_ID: ${{ vars.VITE_ADMOB_REWARDED_ID }}
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -54,6 +134,34 @@ jobs:
           "$BUILD_TOOLS/zipalign" -c -v 4 "$APK"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
           "$BUILD_TOOLS/aapt2" dump badging "$APK"
+
+          APK_PATH="$APK" AAPT2_BIN="$BUILD_TOOLS/aapt2" node -e '
+            const { execFileSync } = require("child_process");
+            const apk = process.env.APK_PATH;
+            const aapt2 = process.env.AAPT2_BIN;
+            const resourcesDump = execFileSync(aapt2, ["dump", "resources", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+            const hasRealAppId = resourcesDump.includes(process.env.APP_ID.trim());
+            const hasTestAppIdInResources = resourcesDump.includes("3940256099942544");
+            const jsBundle = execFileSync("python3", [
+              "-c",
+              "import zipfile, sys; z=zipfile.ZipFile(sys.argv[1]); print(\"\n\".join(z.read(n).decode(\"utf-8\", \"ignore\") for n in z.namelist() if n.startswith(\"assets/public/assets/\") and n.endswith(\".js\")))",
+              apk
+            ], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+            const hasRealInterstitial = jsBundle.includes(process.env.VITE_ADMOB_INTERSTITIAL_ID.trim());
+            const hasRealRewarded = jsBundle.includes(process.env.VITE_ADMOB_REWARDED_ID.trim());
+            const hasTestIdsInJs = jsBundle.includes("3940256099942544");
+            if (!hasRealAppId || hasTestAppIdInResources || !hasRealInterstitial || !hasRealRewarded || hasTestIdsInJs) {
+              console.error("APK AdMob verification failed:", {
+                hasRealAppId,
+                hasTestAppIdInResources,
+                hasRealInterstitial,
+                hasRealRewarded,
+                hasTestIdsInJs,
+              });
+              process.exit(1);
+            }
+            console.log("APK AdMob verification passed: real App ID, Interstitial ID, and Rewarded ID embedded with zero test IDs.");
+          '
 
       - name: Prepare APK
         run: |

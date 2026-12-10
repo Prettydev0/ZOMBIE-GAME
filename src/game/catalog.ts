@@ -20,6 +20,7 @@ import {
 import { createDefaultGameSettings, createDefaultHudLayout } from './settings';
 import { createInitialWeatherState } from './weather';
 import { createInitialWorldEventsState } from './worldEvents';
+import { createInitialPetsState } from './pets';
 
 export const RARITY_ORDER: ItemRarity[] = [
   'common',
@@ -2162,5 +2163,7 @@ export function createInitialSaveData(): SaveData {
     bikeFuel: 100,
     nightmareMode: false,
     bestArenaWave: 0,
+    pets: createInitialPetsState(),
+    claimedSpinTokens: [],
   };
 }

@@ -8,6 +8,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const DIST_DIR = path.resolve(process.cwd(), 'dist');
 
 const narrationCache = new Map<string, string>();
+const claimedSpinTokens = new Map<string, { segmentId: string; claimedAt: number }>();
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedApiKey = '';
 
@@ -34,6 +35,27 @@ async function startServer() {
       ok: true,
       hasGeminiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
     });
+  });
+
+  app.post('/api/spin-wheel/claim', (req: Request, res: Response) => {
+    const body = req.body as { tokenId?: unknown; segmentId?: unknown };
+    const tokenId = typeof body?.tokenId === 'string' ? body.tokenId.trim() : '';
+    const segmentId = typeof body?.segmentId === 'string' ? body.segmentId.trim() : '';
+    if (!tokenId || tokenId.length > 96 || !segmentId || segmentId.length > 64) {
+      res.status(400).json({ ok: false, error: 'Invalid spin claim payload.' });
+      return;
+    }
+    if (claimedSpinTokens.has(tokenId)) {
+      res.status(409).json({ ok: false, duplicate: true, error: 'Spin reward already claimed.' });
+      return;
+    }
+    if (claimedSpinTokens.size >= 2000) {
+      const oldestKey = claimedSpinTokens.keys().next().value;
+      if (oldestKey) claimedSpinTokens.delete(oldestKey);
+    }
+    const record = { segmentId, claimedAt: Date.now() };
+    claimedSpinTokens.set(tokenId, record);
+    res.json({ ok: true, tokenId, ...record });
   });
 
   app.post('/api/intro-narration', async (req: Request, res: Response) => {
