@@ -3813,6 +3813,82 @@ export const Modals: React.FC<ModalsProps> = ({
                     )}
                   </div>
 
+                  {adState?.isNativeAndroid && (
+                    <div className="rounded-lg border border-[#2d3642] bg-[#12171f] p-3.5 text-xs text-zinc-300 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold uppercase tracking-wider text-emerald-300">
+                          AdMob SDK &amp; Load Diagnostics
+                        </span>
+                        <span className="rounded border border-white/10 bg-[#0d1117] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-300">
+                          {adState.adUnitMode === 'production'
+                            ? 'Production Units'
+                            : adState.adUnitMode === 'mixed'
+                            ? 'Mixed Unit Config'
+                            : 'Google Test Mode'}
+                        </span>
+                      </div>
+                      <div className="grid gap-1.5 sm:grid-cols-2 text-[11px]">
+                        <div className="rounded border border-white/5 bg-[#0d1117] px-2.5 py-1.5">
+                          <span className="text-zinc-400">SDK Init:</span>{' '}
+                          <span className={adState.initialized ? 'font-bold text-emerald-300' : 'font-bold text-amber-300'}>
+                            {adState.initialized ? 'Initialized' : 'Not Initialized'}
+                          </span>
+                          {adState.lastInitError && (
+                            <div className="mt-0.5 text-[10px] text-red-300 break-words">
+                              Init Error ({adState.lastInitError.code ?? '?'} · {adState.lastInitError.reason}): {adState.lastInitError.message}
+                            </div>
+                          )}
+                        </div>
+                        <div className="rounded border border-white/5 bg-[#0d1117] px-2.5 py-1.5">
+                          <span className="text-zinc-400">Consent / Permission:</span>{' '}
+                          <span className={adState.canRequestAds ? 'font-bold text-emerald-300' : 'font-bold text-amber-300'}>
+                            {adState.consentStatus} · {adState.canRequestAds ? 'canRequestAds=true' : 'canRequestAds=false'}
+                          </span>
+                        </div>
+                        <div className="rounded border border-white/5 bg-[#0d1117] px-2.5 py-1.5">
+                          <div>
+                            <span className="text-zinc-400">Rewarded:</span>{' '}
+                            <span className={adState.rewardedReady ? 'font-bold text-emerald-300' : 'font-bold text-amber-300'}>
+                              {adState.rewardedReady
+                                ? 'Ready'
+                                : adState.rewardedLoading
+                                ? 'Loading...'
+                                : 'Not Loaded'}
+                            </span>{' '}
+                            <span className="text-[10px] text-zinc-500">
+                              ({adState.rewardedLoadAttempts} req / {adState.rewardedLoadFailures} fail)
+                            </span>
+                          </div>
+                          {adState.lastRewardedError && (
+                            <div className="mt-0.5 text-[10px] text-red-300 break-words">
+                              Error {adState.lastRewardedError.code ?? '?'} ({adState.lastRewardedError.reason}) [{adState.lastRewardedError.stage}]: {adState.lastRewardedError.message}
+                            </div>
+                          )}
+                        </div>
+                        <div className="rounded border border-white/5 bg-[#0d1117] px-2.5 py-1.5">
+                          <div>
+                            <span className="text-zinc-400">Interstitial:</span>{' '}
+                            <span className={adState.interstitialReady ? 'font-bold text-emerald-300' : 'font-bold text-amber-300'}>
+                              {adState.interstitialReady
+                                ? 'Ready'
+                                : adState.interstitialLoading
+                                ? 'Loading...'
+                                : 'Not Loaded'}
+                            </span>{' '}
+                            <span className="text-[10px] text-zinc-500">
+                              ({adState.interstitialLoadAttempts} req / {adState.interstitialLoadFailures} fail)
+                            </span>
+                          </div>
+                          {adState.lastInterstitialError && (
+                            <div className="mt-0.5 text-[10px] text-red-300 break-words">
+                              Error {adState.lastInterstitialError.code ?? '?'} ({adState.lastInterstitialError.reason}) [{adState.lastInterstitialError.stage}]: {adState.lastInterstitialError.message}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="rounded-lg border border-[#2d3642] bg-[#181d24] p-3.5 text-xs text-zinc-400 space-y-1.5">
                     <div className="font-bold text-zinc-200">UNDEAD HUNTZ · Advertising &amp; Consent Safeguards</div>
                     <p>

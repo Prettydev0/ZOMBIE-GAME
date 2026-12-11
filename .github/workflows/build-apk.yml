@@ -59,11 +59,26 @@ jobs:
               diagnose("GitHub Variable VITE_ADMOB_REWARDED_ID", rewarded, "/"),
             ].filter(Boolean);
 
+            if (errors.length === 0) {
+              const appPub = appId.split("~")[0];
+              const interstitialPub = interstitial.split("/")[0];
+              const rewardedPub = rewarded.split("/")[0];
+              if (interstitialPub !== appPub) {
+                errors.push("VITE_ADMOB_INTERSTITIAL_ID publisher ID does not match APP_ID publisher ID.");
+              }
+              if (rewardedPub !== appPub) {
+                errors.push("VITE_ADMOB_REWARDED_ID publisher ID does not match APP_ID publisher ID.");
+              }
+              if (interstitial === rewarded) {
+                errors.push("VITE_ADMOB_INTERSTITIAL_ID and VITE_ADMOB_REWARDED_ID must be distinct Ad Unit IDs.");
+              }
+            }
+
             if (errors.length > 0) {
               console.error(errors.join("\n"));
               process.exit(1);
             }
-            console.log("AdMob configuration check passed: APP_ID, VITE_ADMOB_INTERSTITIAL_ID, and VITE_ADMOB_REWARDED_ID are valid non-test IDs.");
+            console.log("AdMob configuration check passed: APP_ID, VITE_ADMOB_INTERSTITIAL_ID, and VITE_ADMOB_REWARDED_ID are valid non-test IDs from matching publisher.");
           '
 
       - name: Build Game

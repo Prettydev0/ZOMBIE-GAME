@@ -114,12 +114,22 @@ export interface AdAudioPauseBridge {
   isGameplayActive?: () => boolean;
 }
 
+export interface AdSdkErrorDiagnostic {
+  code: number | string | null;
+  reason: string;
+  domain: string | null;
+  message: string;
+  stage: string;
+  timestamp: number;
+}
+
 export interface AdServiceState {
   isNativeAndroid: boolean;
   initialized: boolean;
   canRequestAds: boolean;
   consentStatus: AdmobConsentStatus;
   privacyOptionsRequired: boolean;
+  adUnitMode: 'production' | 'test_fallback' | 'mixed';
   interstitialReady: boolean;
   interstitialLoading: boolean;
   rewardedReady: boolean;
@@ -133,6 +143,13 @@ export interface AdServiceState {
   supplyDropCooldownSec: number;
   cooldownsSec: Record<RewardedPlacementKind, number>;
   lastAdNotice: AdNotice | null;
+  lastInitError: AdSdkErrorDiagnostic | null;
+  lastInterstitialError: AdSdkErrorDiagnostic | null;
+  lastRewardedError: AdSdkErrorDiagnostic | null;
+  interstitialLoadAttempts: number;
+  interstitialLoadFailures: number;
+  rewardedLoadAttempts: number;
+  rewardedLoadFailures: number;
 }
 
 export interface RewardedAdResult {
@@ -144,6 +161,72 @@ export interface RewardedAdResult {
 }
 
 type StateListener = (state: AdServiceState) => void;
+
+function mapGmaErrorReason(code: number | string | null): string {
+  const num = typeof code === 'number' ? code : Number(code);
+  if (Number.isFinite(num)) {
+    switch (num) {
+      case 0:
+        return 'INTERNAL_ERROR';
+      case 1:
+        return 'INVALID_REQUEST';
+      case 2:
+        return 'NETWORK_ERROR';
+      case 3:
+        return 'NO_FILL';
+      case 8:
+        return 'APP_ID_MISSING';
+      case 9:
+        return 'MEDIATION_NO_FILL';
+      case -1:
+        return 'NOT_PREPARED_OR_EXPIRED';
+    }
+  }
+  if (typeof code === 'string' && code.trim()) {
+    return code.trim();
+  }
+  return 'UNKNOWN_ERROR';
+}
+
+function normalizeAdSdkError(err: unknown, stage: string): AdSdkErrorDiagnostic {
+  const record = (typeof err === 'object' && err !== null ? err : {}) as Record<string, unknown>;
+  const rawCode = record.code;
+  const code =
+    typeof rawCode === 'number' || typeof rawCode === 'string'
+      ? rawCode
+      : null;
+  const rawDomain = record.domain;
+  const domain =
+    typeof rawDomain === 'string' && rawDomain.trim()
+      ? rawDomain.trim()
+      : null;
+  const rawMsg =
+    typeof record.message === 'string'
+      ? record.message
+      : err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+      ? err
+      : '';
+  return {
+    code,
+    reason: mapGmaErrorReason(code),
+    domain,
+    message: rawMsg.trim() || 'Unknown AdMob SDK error',
+    stage,
+    timestamp: Date.now(),
+  };
+}
+
+function resolveAdUnitMode(): 'production' | 'test_fallback' | 'mixed' {
+  if (INTERSTITIAL_UNIT_CONFIG.configuredFromEnv && REWARDED_UNIT_CONFIG.configuredFromEnv) {
+    return 'production';
+  }
+  if (!INTERSTITIAL_UNIT_CONFIG.configuredFromEnv && !REWARDED_UNIT_CONFIG.configuredFromEnv) {
+    return 'test_fallback';
+  }
+  return 'mixed';
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -178,10 +261,12 @@ class AdMobService {
 
   private preloadInterstitialPromise: Promise<boolean> | null = null;
   private preloadRewardedPromise: Promise<boolean> | null = null;
-  private preloadRetryTimer: number | null = null;
+  private interstitialRetryTimer: number | null = null;
+  private rewardedRetryTimer: number | null = null;
+  private interstitialRetryCount = 0;
+  private rewardedRetryCount = 0;
   private periodicPreloadTimer: number | null = null;
   private visibilityListenerBound = false;
-  private retryAttemptCount = 0;
   private networkOnline = true;
   private noticeSeq = 1;
   private noticeClearTimer: number | null = null;
@@ -205,6 +290,7 @@ class AdMobService {
     canRequestAds: false,
     consentStatus: AdmobConsentStatus.UNKNOWN,
     privacyOptionsRequired: false,
+    adUnitMode: resolveAdUnitMode(),
     interstitialReady: false,
     interstitialLoading: false,
     rewardedReady: false,
@@ -225,6 +311,13 @@ class AdMobService {
       spin_wheel: 0,
     },
     lastAdNotice: null,
+    lastInitError: null,
+    lastInterstitialError: null,
+    lastRewardedError: null,
+    interstitialLoadAttempts: 0,
+    interstitialLoadFailures: 0,
+    rewardedLoadAttempts: 0,
+    rewardedLoadFailures: 0,
   };
 
   private cooldownTimerId: number | null = null;
@@ -341,16 +434,21 @@ class AdMobService {
     if (!online) {
       this.warn('Network went offline — pausing ad preloads');
       this.stopPeriodicInterstitialPreload();
-      if (this.preloadRetryTimer !== null && typeof window !== 'undefined') {
-        window.clearTimeout(this.preloadRetryTimer);
-        this.preloadRetryTimer = null;
+      if (this.interstitialRetryTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(this.interstitialRetryTimer);
+        this.interstitialRetryTimer = null;
+      }
+      if (this.rewardedRetryTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(this.rewardedRetryTimer);
+        this.rewardedRetryTimer = null;
       }
       return;
     }
 
     if (!prev || !this.state.initialized) {
       if (!this.state.isNativeAndroid) return;
-      this.retryAttemptCount = 0;
+      this.interstitialRetryCount = 0;
+      this.rewardedRetryCount = 0;
       if (!this.state.initialized) {
         void this.initialize();
       } else if (this.state.canRequestAds) {
@@ -473,14 +571,18 @@ class AdMobService {
         // Age-directed / audience flags remain unset until Play Console target audience & compliance confirmation.
         if (consentInfo.canRequestAds) {
           await this.ensureSdkInitializedAndPreload();
+        } else {
+          this.updateState({ lastInitError: null });
         }
       } catch (err) {
-        this.warn('Initialization error — resetting initPromise for recovery retry', err);
+        const diag = normalizeAdSdkError(err, 'initialize');
+        this.warn('Initialization error — resetting initPromise for recovery retry', diag);
         this.initPromise = null;
         this.updateState({
           initialized: false,
           interstitialReady: false,
           rewardedReady: false,
+          lastInitError: diag,
         });
       }
     })();
@@ -511,7 +613,7 @@ class AdMobService {
         interstitialSource: INTERSTITIAL_UNIT_CONFIG.configuredFromEnv ? 'production_env' : 'test_fallback',
         rewardedSource: REWARDED_UNIT_CONFIG.configuredFromEnv ? 'production_env' : 'test_fallback',
       });
-      this.updateState({ initialized: true });
+      this.updateState({ initialized: true, lastInitError: null });
     }
 
     this.startPeriodicInterstitialPreload();
@@ -586,14 +688,23 @@ class AdMobService {
     const handles = await Promise.all([
       AdMob.addListener(InterstitialAdPluginEvents.Loaded, (info) => {
         this.log('Interstitial Loaded', info);
-        this.retryAttemptCount = 0;
+        this.interstitialRetryCount = 0;
         this.interstitialLoadedAt = Date.now();
-        this.updateState({ interstitialReady: true, interstitialLoading: false });
+        this.updateState({
+          interstitialReady: true,
+          interstitialLoading: false,
+          lastInterstitialError: null,
+        });
       }),
       AdMob.addListener(InterstitialAdPluginEvents.FailedToLoad, (err) => {
-        this.warn('Interstitial FailedToLoad', err);
+        const diag = normalizeAdSdkError(err, 'interstitial_load_event');
+        this.warn('Interstitial FailedToLoad', diag);
         this.interstitialLoadedAt = 0;
-        this.updateState({ interstitialReady: false, interstitialLoading: false });
+        this.updateState({
+          interstitialReady: false,
+          interstitialLoading: false,
+          lastInterstitialError: diag,
+        });
         // If showInterstitial() rejected because native preparedAds was empty, resolve any pending close waiter immediately
         if (this.activeInterstitialCloseResolver && !this.activeInterstitialShowed) {
           const resolver = this.activeInterstitialCloseResolver;
@@ -601,7 +712,7 @@ class AdMobService {
           this.updateState({ adShowing: false });
           resolver(false);
         }
-        this.schedulePreloadRetry();
+        this.scheduleInterstitialRetry();
       }),
       AdMob.addListener(InterstitialAdPluginEvents.Showed, () => {
         this.log('Interstitial Showed');
@@ -618,25 +729,39 @@ class AdMobService {
         void this.preloadInterstitial();
       }),
       AdMob.addListener(InterstitialAdPluginEvents.FailedToShow, (err) => {
-        this.warn('Interstitial FailedToShow', err);
+        const diag = normalizeAdSdkError(err, 'interstitial_show_event');
+        this.warn('Interstitial FailedToShow', diag);
         this.interstitialLoadedAt = 0;
         const resolver = this.activeInterstitialCloseResolver;
         this.activeInterstitialCloseResolver = null;
-        this.updateState({ interstitialReady: false, adShowing: false });
+        this.updateState({
+          interstitialReady: false,
+          adShowing: false,
+          lastInterstitialError: diag,
+        });
         resolver?.(false);
         void this.preloadInterstitial();
       }),
       AdMob.addListener(RewardAdPluginEvents.Loaded, (info) => {
         this.log('Rewarded Loaded', info);
-        this.retryAttemptCount = 0;
+        this.rewardedRetryCount = 0;
         this.rewardedLoadedAt = Date.now();
-        this.updateState({ rewardedReady: true, rewardedLoading: false });
+        this.updateState({
+          rewardedReady: true,
+          rewardedLoading: false,
+          lastRewardedError: null,
+        });
       }),
       AdMob.addListener(RewardAdPluginEvents.FailedToLoad, (err) => {
-        this.warn('Rewarded FailedToLoad', err);
+        const diag = normalizeAdSdkError(err, 'rewarded_load_event');
+        this.warn('Rewarded FailedToLoad', diag);
         this.rewardedLoadedAt = 0;
-        this.updateState({ rewardedReady: false, rewardedLoading: false });
-        this.schedulePreloadRetry();
+        this.updateState({
+          rewardedReady: false,
+          rewardedLoading: false,
+          lastRewardedError: diag,
+        });
+        this.scheduleRewardedRetry();
       }),
       AdMob.addListener(RewardAdPluginEvents.Showed, () => {
         this.log('Rewarded Showed');
@@ -668,18 +793,23 @@ class AdMobService {
         void this.preloadRewarded();
       }),
       AdMob.addListener(RewardAdPluginEvents.FailedToShow, (err) => {
-        this.warn('Rewarded FailedToShow', err);
+        const diag = normalizeAdSdkError(err, 'rewarded_show_event');
+        this.warn('Rewarded FailedToShow', diag);
         this.rewardedLoadedAt = 0;
         const resolver = this.activeRewardCloseResolver;
         this.activeRewardCloseResolver = null;
         this.activeRewardEarned = false;
         this.activeRewardItem = undefined;
-        this.updateState({ rewardedReady: false, adShowing: false });
+        this.updateState({
+          rewardedReady: false,
+          adShowing: false,
+          lastRewardedError: diag,
+        });
         resolver?.({
           rewarded: false,
           skipped: true,
           didShow: false,
-          errorMessage: 'Ad could not be displayed right now.',
+          errorMessage: `Ad could not be displayed right now (AdMob ${diag.code ?? '?'}: ${diag.reason}).`,
         });
         void this.preloadRewarded();
       }),
@@ -689,16 +819,28 @@ class AdMobService {
     this.log('Registered AdMob lifecycle listeners');
   }
 
-  private schedulePreloadRetry(): void {
-    if (!this.networkOnline || this.preloadRetryTimer !== null || typeof window === 'undefined') return;
+  private scheduleInterstitialRetry(): void {
+    if (!this.networkOnline || this.interstitialRetryTimer !== null || typeof window === 'undefined') return;
     const delays = [8_000, 18_000, 35_000];
-    const delay = delays[Math.min(this.retryAttemptCount, delays.length - 1)];
-    this.retryAttemptCount += 1;
-    this.preloadRetryTimer = window.setTimeout(() => {
-      this.preloadRetryTimer = null;
-      if (this.networkOnline && this.state.canRequestAds && this.state.initialized) {
-        if (!this.state.interstitialReady) void this.preloadInterstitial();
-        if (!this.state.rewardedReady) void this.preloadRewarded();
+    const delay = delays[Math.min(this.interstitialRetryCount, delays.length - 1)];
+    this.interstitialRetryCount += 1;
+    this.interstitialRetryTimer = window.setTimeout(() => {
+      this.interstitialRetryTimer = null;
+      if (this.networkOnline && this.state.canRequestAds && this.state.initialized && !this.state.interstitialReady) {
+        void this.preloadInterstitial();
+      }
+    }, delay);
+  }
+
+  private scheduleRewardedRetry(): void {
+    if (!this.networkOnline || this.rewardedRetryTimer !== null || typeof window === 'undefined') return;
+    const delays = [8_000, 18_000, 35_000];
+    const delay = delays[Math.min(this.rewardedRetryCount, delays.length - 1)];
+    this.rewardedRetryCount += 1;
+    this.rewardedRetryTimer = window.setTimeout(() => {
+      this.rewardedRetryTimer = null;
+      if (this.networkOnline && this.state.canRequestAds && this.state.initialized && !this.state.rewardedReady) {
+        void this.preloadRewarded();
       }
     }, delay);
   }
@@ -721,7 +863,10 @@ class AdMobService {
       return this.preloadInterstitialPromise;
     }
 
-    this.updateState({ interstitialLoading: true });
+    this.updateState({
+      interstitialLoading: true,
+      interstitialLoadAttempts: this.state.interstitialLoadAttempts + 1,
+    });
     this.log('Requesting Interstitial prepare...');
     this.preloadInterstitialPromise = (async () => {
       try {
@@ -730,14 +875,25 @@ class AdMobService {
           isTesting: INTERSTITIAL_UNIT_CONFIG.isTesting,
           immersiveMode: true,
         });
+        this.interstitialRetryCount = 0;
         this.interstitialLoadedAt = Date.now();
-        this.updateState({ interstitialReady: true, interstitialLoading: false });
+        this.updateState({
+          interstitialReady: true,
+          interstitialLoading: false,
+          lastInterstitialError: null,
+        });
         return true;
       } catch (err) {
-        this.warn('prepareInterstitial failed', err);
+        const diag = normalizeAdSdkError(err, 'prepare_interstitial');
+        this.warn('prepareInterstitial failed', diag);
         this.interstitialLoadedAt = 0;
-        this.updateState({ interstitialReady: false, interstitialLoading: false });
-        this.schedulePreloadRetry();
+        this.updateState({
+          interstitialReady: false,
+          interstitialLoading: false,
+          lastInterstitialError: diag,
+          interstitialLoadFailures: this.state.interstitialLoadFailures + 1,
+        });
+        this.scheduleInterstitialRetry();
         return false;
       } finally {
         this.preloadInterstitialPromise = null;
@@ -765,7 +921,10 @@ class AdMobService {
       return this.preloadRewardedPromise;
     }
 
-    this.updateState({ rewardedLoading: true });
+    this.updateState({
+      rewardedLoading: true,
+      rewardedLoadAttempts: this.state.rewardedLoadAttempts + 1,
+    });
     this.log('Requesting Rewarded ad prepare...');
     this.preloadRewardedPromise = (async () => {
       try {
@@ -774,14 +933,25 @@ class AdMobService {
           isTesting: REWARDED_UNIT_CONFIG.isTesting,
           immersiveMode: true,
         });
+        this.rewardedRetryCount = 0;
         this.rewardedLoadedAt = Date.now();
-        this.updateState({ rewardedReady: true, rewardedLoading: false });
+        this.updateState({
+          rewardedReady: true,
+          rewardedLoading: false,
+          lastRewardedError: null,
+        });
         return true;
       } catch (err) {
-        this.warn('prepareRewardVideoAd failed', err);
+        const diag = normalizeAdSdkError(err, 'prepare_rewarded');
+        this.warn('prepareRewardVideoAd failed', diag);
         this.rewardedLoadedAt = 0;
-        this.updateState({ rewardedReady: false, rewardedLoading: false });
-        this.schedulePreloadRetry();
+        this.updateState({
+          rewardedReady: false,
+          rewardedLoading: false,
+          lastRewardedError: diag,
+          rewardedLoadFailures: this.state.rewardedLoadFailures + 1,
+        });
+        this.scheduleRewardedRetry();
         return false;
       } finally {
         this.preloadRewardedPromise = null;
@@ -909,10 +1079,11 @@ class AdMobService {
       }
       return shown;
     } catch (err) {
-      this.warn(`showInterstitial error (${reason})`, err);
+      const diag = normalizeAdSdkError(err, 'show_interstitial');
+      this.warn(`showInterstitial error (${reason})`, diag);
       this.activeInterstitialCloseResolver = null;
       this.interstitialLoadedAt = 0;
-      this.updateState({ interstitialReady: false });
+      this.updateState({ interstitialReady: false, lastInterstitialError: diag });
       void this.preloadInterstitial();
       return false;
     } finally {
@@ -980,8 +1151,12 @@ class AdMobService {
       ]);
       if (!loaded && !this.state.rewardedReady) {
         this.updateState({ adShowing: false, adOverlayPhase: 'none' });
-        const msg = 'No rewarded video available right now. Please try again shortly.';
-        this.showNotice(msg, 'error');
+        const errDiag = this.state.lastRewardedError;
+        const diagTag = errDiag
+          ? ` (AdMob ${errDiag.code ?? '?'}: ${errDiag.reason})`
+          : '';
+        const msg = `No rewarded video available right now${diagTag}. Please try again shortly.`;
+        this.showNotice(msg, 'error', 5200);
         return { rewarded: false, skipped: true, didShow: false, errorMessage: msg };
       }
     }
@@ -1022,7 +1197,8 @@ class AdMobService {
       await AdMob.showRewardVideoAd();
       finalResult = await closedPromise;
     } catch (err) {
-      this.warn(`Rewarded show rejected/cancelled (${kind})`, err);
+      const diag = normalizeAdSdkError(err, 'show_rewarded');
+      this.warn(`Rewarded show rejected/cancelled (${kind})`, diag);
       const earned = this.activeRewardEarned;
       const item = this.activeRewardItem;
       const showed = this.activeRewardShowed;
@@ -1030,14 +1206,20 @@ class AdMobService {
       this.activeRewardEarned = false;
       this.activeRewardItem = undefined;
       this.rewardedLoadedAt = 0;
-      this.updateState({ rewardedReady: false, adShowing: false });
+      this.updateState({
+        rewardedReady: false,
+        adShowing: false,
+        lastRewardedError: earned ? this.state.lastRewardedError : diag,
+      });
       void this.preloadRewarded();
       finalResult = {
         rewarded: earned,
         skipped: !earned,
         didShow: showed,
         rewardItem: item,
-        errorMessage: earned ? undefined : 'Ad closed before reward completion.',
+        errorMessage: earned
+          ? undefined
+          : `Ad closed before reward completion (AdMob ${diag.code ?? '?'}: ${diag.reason}).`,
       };
     } finally {
       if (timeoutId !== null && typeof window !== 'undefined') {
